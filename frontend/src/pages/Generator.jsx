@@ -51,8 +51,8 @@ export default function Generator({ onDone, isOnline }) {
   // ── New Cleanup State ──────────────────────────────────────────────────────
   const [dtrSource, setDtrSource] = useState(null); // 'live' | 'ai'
   const [liveDTRs, setLiveDTRs] = useState([]);
-  const [bonusDays, setBonusDays] = useState(new Set());
-  const [absentDays, setAbsentDays] = useState(new Set());
+  const [bonusDays, setBonusDays] = useState({}); // { empId: Set<day> }
+  const [absentDays, setAbsentDays] = useState({}); // { empId: Set<day> }
   const [showBonusModal, setShowBonusModal] = useState(false);
   const [dutyMode, setDutyMode] = useState('bonus');
   const [cleanupEmpIdx, setCleanupEmpIdx] = useState(0);
@@ -497,10 +497,12 @@ export default function Generator({ onDone, isOnline }) {
 
     const finalDTRs = liveDTRs.map((dtr) => {
       const newRows = dtr.rows.map(row => {
-        if (absentDays.has(row.day) && row.status !== 'weekend' && row.status !== 'holiday' && !row.carryover) {
+        const empAbsent = absentDays[dtr.emp.id] || new Set();
+        const empBonus = bonusDays[dtr.emp.id] || new Set();
+        if (empAbsent.has(row.day) && row.status !== 'weekend' && row.status !== 'holiday' && !row.carryover) {
           return { ...row, status: 'absent', arrival: '', departure: '', pmArrival: '', pmDeparture: '' };
         }
-        if (bonusDays.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture && row.status !== 'weekend' && row.status !== 'holiday' && !row.carryover) {
+        if (empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture && row.status !== 'weekend' && row.status !== 'holiday' && !row.carryover) {
           const date = new Date(year, month - 1, row.day);
           const wkIdx = getWeekIndex(date, weeks);
           const wkHrs = weekHours[wkIdx] || 0;
@@ -853,7 +855,8 @@ export default function Generator({ onDone, isOnline }) {
               {(() => {
                 const hasAnyAnomaly = liveDTRs[cleanupEmpIdx].rows.some(row => {
                   if (row.status === 'weekend' || row.status === 'holiday' || row.carryover) return false;
-                  const isBonus = bonusDays.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture;
+                  const empBonus = bonusDays[liveDTRs[cleanupEmpIdx].emp.id] || new Set();
+                  const isBonus = empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture;
                   if (isBonus) return false;
 
                   const emp = liveDTRs[cleanupEmpIdx].emp;
@@ -910,7 +913,8 @@ export default function Generator({ onDone, isOnline }) {
                       liveDTRs[cleanupEmpIdx].rows.forEach((row, rIdx) => {
                         if (row.status === 'weekend' || row.status === 'holiday' || row.carryover) return;
                         // Skip bonus day preview rows — they're already filled, not anomalous
-                        const isBonus = bonusDays.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture;
+                        const empBonus = bonusDays[liveDTRs[cleanupEmpIdx].emp.id] || new Set();
+                        const isBonus = empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture;
                         if (isBonus) return;
 
                         const emp = newDTRs[cleanupEmpIdx].emp;
@@ -1175,11 +1179,13 @@ export default function Generator({ onDone, isOnline }) {
 
               let displayRow = { ...row };
               const seed = emp.id * 97 + row.day * 37 + config.month * 13;
-              const isForcedAbsent = absentDays.has(row.day);
+              const empAbsent = absentDays[emp.id] || new Set();
+              const empBonus = bonusDays[emp.id] || new Set();
+              const isForcedAbsent = empAbsent.has(row.day);
               if (isForcedAbsent) {
                 displayRow = { ...displayRow, arrival: '', departure: '', pmArrival: '', pmDeparture: '', status: 'absent', isForcedAbsent: true };
               }
-              const isBonus = bonusDays.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture && !row.carryover && !isForcedAbsent;
+              const isBonus = empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture && !row.carryover && !isForcedAbsent;
               if (isBonus && wkHrs > 0) {
                 const hoursForThisDay = wkHrs + (seed % 31) / 60;
                 const times = generateTime(emp.duty, hoursForThisDay, seed);
@@ -1511,53 +1517,68 @@ export default function Generator({ onDone, isOnline }) {
             </div>
 
             <div className="day-grid">
-              {getDatesInCutoff(config.year, config.month, config.cutoff).map(d => {
-                const day = d.getDate();
-                const isWknd = isWeekend(d);
-                const isHol = globalHolidays.has(day);
-                const isBonus = bonusDays.has(day);
-                const isAbsent = absentDays.has(day);
+              {(() => {
+                const curEmp = liveDTRs[cleanupEmpIdx]?.emp;
+                if (!curEmp) return null;
+                const empBonus = bonusDays[curEmp.id] || new Set();
+                const empAbsent = absentDays[curEmp.id] || new Set();
 
-                let status = 'present';
-                if (isWknd) status = 'weekend';
-                else if (isHol) status = 'absent';
-                else if (isAbsent) status = 'absent';
-                else if (isBonus) status = 'holiday'; // reuse green/special styling
+                return getDatesInCutoff(config.year, config.month, config.cutoff).map(d => {
+                  const day = d.getDate();
+                  const isWknd = isWeekend(d);
+                  const isHol = globalHolidays.has(day);
+                  const isBonus = empBonus.has(day);
+                  const isAbsent = empAbsent.has(day);
 
-                return (
-                  <div
-                    key={day}
-                    className={`day-btn ${status}`}
-                    style={{ border: isAbsent ? '2px solid #ef4444' : (isBonus ? '2px solid #22c55e' : undefined) }}
-                    onClick={() => {
-                      if (isWknd || isHol) return;
-                      if (dutyMode === 'bonus') {
-                        setBonusDays(prev => {
-                          const next = new Set(prev);
-                          next.has(day) ? next.delete(day) : next.add(day);
-                          return next;
-                        });
-                        if (!bonusDays.has(day)) {
-                          setAbsentDays(prev => { const n = new Set(prev); n.delete(day); return n; });
+                  let status = 'present';
+                  if (isWknd) status = 'weekend';
+                  else if (isHol) status = 'absent';
+                  else if (isAbsent) status = 'absent';
+                  else if (isBonus) status = 'holiday'; // reuse green/special styling
+
+                  return (
+                    <div
+                      key={day}
+                      className={`day-btn ${status}`}
+                      style={{ border: isAbsent ? '2px solid #ef4444' : (isBonus ? '2px solid #22c55e' : undefined) }}
+                      onClick={() => {
+                        if (isWknd || isHol) return;
+                        if (dutyMode === 'bonus') {
+                          setBonusDays(prev => {
+                            const empSet = new Set(prev[curEmp.id] || []);
+                            empSet.has(day) ? empSet.delete(day) : empSet.add(day);
+                            return { ...prev, [curEmp.id]: empSet };
+                          });
+                          if (!empBonus.has(day)) {
+                            setAbsentDays(prev => {
+                              const empSet = new Set(prev[curEmp.id] || []);
+                              empSet.delete(day);
+                              return { ...prev, [curEmp.id]: empSet };
+                            });
+                          }
+                        } else {
+                          setAbsentDays(prev => {
+                            const empSet = new Set(prev[curEmp.id] || []);
+                            empSet.has(day) ? empSet.delete(day) : empSet.add(day);
+                            return { ...prev, [curEmp.id]: empSet };
+                          });
+                          if (!empAbsent.has(day)) {
+                            setBonusDays(prev => {
+                              const empSet = new Set(prev[curEmp.id] || []);
+                              empSet.delete(day);
+                              return { ...prev, [curEmp.id]: empSet };
+                            });
+                          }
                         }
-                      } else {
-                        setAbsentDays(prev => {
-                          const next = new Set(prev);
-                          next.has(day) ? next.delete(day) : next.add(day);
-                          return next;
-                        });
-                        if (!absentDays.has(day)) {
-                          setBonusDays(prev => { const n = new Set(prev); n.delete(day); return n; });
-                        }
-                      }
-                    }}
-                  >
-                    {day}
-                    <div style={{ fontSize: 9 }}>{DAY_NAMES[d.getDay()]}</div>
-                    {!isWknd && !isHol && <div style={{ fontSize: 8 }}>{isAbsent ? <X size={10} strokeWidth={4} color="#ef4444" /> : (isBonus ? 'BONUS' : <Check size={10} strokeWidth={4} />)}</div>}
-                  </div>
-                );
-              })}
+                      }}
+                    >
+                      {day}
+                      <div style={{ fontSize: 9 }}>{DAY_NAMES[d.getDay()]}</div>
+                      {!isWknd && !isHol && <div style={{ fontSize: 8 }}>{isAbsent ? <X size={10} strokeWidth={4} color="#ef4444" /> : (isBonus ? 'BONUS' : <Check size={10} strokeWidth={4} />)}</div>}
+                    </div>
+                  );
+                });
+              })()}
             </div>
             <div className="btn-row" style={{ marginTop: 24, justifyContent: 'flex-end' }}>
               <button className="btn btn-primary" onClick={() => setShowBonusModal(false)}>Done</button>
