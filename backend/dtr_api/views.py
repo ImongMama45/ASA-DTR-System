@@ -958,7 +958,86 @@ def attendance_scan(request):
                 anomaly_reason = f"4-hour minimum not met — {mins // 60}h {mins % 60}m remaining"
                 is_blocked = True
             else:
-                scan_type = 'AM_DEPARTURE' if open_arrival.scan_type == 'AM_ARRIVAL' else 'PM_DEPARTURE'
+                # ── Time-Majority Reclassification ─────────────────────────────────
+                # Determine whether the session belongs to AM or PM by counting how
+                # many minutes fall before vs. at-or-after local noon.  This fixes
+                # the case where a PM-duty employee clocks in slightly before noon
+                # (e.g. 11:57) but works mostly in the PM window.
+                noon_local = now_local.replace(hour=12, minute=0, second=0, microsecond=0)
+                in_local   = timezone.localtime(open_arrival.timestamp)
+                out_local  = now_local  # already localised above
+
+                # Clamp the session to [in_local, out_local]
+                am_end   = min(out_local, noon_local)
+                pm_start = max(in_local,  noon_local)
+
+                am_minutes = max(0, (am_end  - in_local ).total_seconds() / 60)
+                pm_minutes = max(0, (out_local - pm_start).total_seconds() / 60)
+
+                # Majority rule; original IN-time classification breaks ties
+                original_is_am = (open_arrival.scan_type == 'AM_ARRIVAL')
+                correct_is_am  = (am_minutes > pm_minutes) if am_minutes != pm_minutes else original_is_am
+
+                # Did the classification change?
+                needs_reclassify = (correct_is_am != original_is_am)
+
+                correct_arrival_type   = 'AM_ARRIVAL'   if correct_is_am else 'PM_ARRIVAL'
+                correct_departure_type = 'AM_DEPARTURE' if correct_is_am else 'PM_DEPARTURE'
+                scan_type = correct_departure_type
+
+                if needs_reclassify:
+                    with transaction.atomic():
+                        from django.db.models import Q as _Q
+                        # Lock the arrival row to prevent concurrent double-tap races
+                        locked_arrival = (
+                            AttendanceRecord.objects
+                            .select_for_update()
+                            .get(id=open_arrival.id)
+                        )
+
+                        # ── Roll back any tardiness counted under the OLD type ──────
+                        old_ts = timezone.localtime(locked_arrival.timestamp)
+                        old_threshold_h, old_threshold_m = LATE_THRESHOLDS[locked_arrival.scan_type]
+                        old_threshold_dt = old_ts.replace(
+                            hour=old_threshold_h, minute=old_threshold_m,
+                            second=0, microsecond=0
+                        )
+                        old_is_am_scan  = (locked_arrival.scan_type == 'AM_ARRIVAL')
+                        old_duty_mismatch = (
+                            (employee.duty == 'AM' and not old_is_am_scan) or
+                            (employee.duty == 'PM' and old_is_am_scan)
+                        )
+                        if not old_duty_mismatch and old_ts > old_threshold_dt:
+                            mins_to_reverse = int((old_ts - old_threshold_dt).total_seconds() // 60)
+                            yr, mo, cut = _cutoff_for_date(old_ts.date())
+                            EmployeeTardinessRecord.objects.filter(
+                                employee=employee, year=yr, month=mo, cutoff=cut
+                            ).update(
+                                late_count=F('late_count') - 1,
+                                minutes_late_total=F('minutes_late_total') - mins_to_reverse
+                            )
+
+                        # ── Delete stale WRONG_SHIFT / LATE_ARRIVAL anomalies ───────
+                        arr_day_start = old_ts.replace(hour=0, minute=0, second=0, microsecond=0)
+                        arr_day_end   = arr_day_start + timezone.timedelta(days=1)
+                        AttendanceAnomaly.objects.filter(
+                            employee=employee,
+                            timestamp__gte=arr_day_start,
+                            timestamp__lt=arr_day_end,
+                        ).filter(
+                            _Q(reason__startswith='WRONG_SHIFT') |
+                            _Q(reason__startswith='LATE_ARRIVAL')
+                        ).delete()
+
+                        # ── Reclassify the arrival record in-place ──────────────────
+                        locked_arrival.scan_type = correct_arrival_type
+                        locked_arrival.save(update_fields=['scan_type'])
+
+                        # ── Re-evaluate lateness under the corrected type ───────────
+                        _check_arrival_anomalies(
+                            employee, correct_arrival_type,
+                            locked_arrival.timestamp, request.user
+                        )
 
     if is_blocked:
         _log_anomaly(employee, request.user, anomaly_reason)
@@ -979,7 +1058,7 @@ def attendance_scan(request):
         location=location,
     )
 
-    # Late / wrong-shift detection (arrival scans only)
+    # Late / wrong-shift detection (arrival scans only — departure never triggers this)
     if scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL'):
         _check_arrival_anomalies(employee, scan_type, now_utc, request.user)
 
