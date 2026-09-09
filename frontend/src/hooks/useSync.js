@@ -163,7 +163,15 @@ export async function submitManualAttendance(formData) {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: formData,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    let errData;
+    try {
+      errData = await res.json();
+    } catch (e) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    throw errData;
+  }
   return res.json();
 }
 

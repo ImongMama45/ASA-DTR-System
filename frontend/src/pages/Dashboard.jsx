@@ -178,7 +178,7 @@ export default function Dashboard({ isOnline, setPage }) {
               <div className="stat-num">{serverStats.total_employees}</div>
               <div className="stat-lbl">Total Employees</div>
             </div>
-    
+
             <div className="stat-box" style={{ background: 'linear-gradient(135deg, #065f46, #059669)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                 <UserCheck size={22} color="rgba(255,255,255,0.75)" />
@@ -186,7 +186,7 @@ export default function Dashboard({ isOnline, setPage }) {
               <div className="stat-num">{serverStats.active_employees}</div>
               <div className="stat-lbl">Active Employees</div>
             </div>
-    
+
             <div className="stat-box" style={{ background: 'linear-gradient(135deg, #78350f, #d97706)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                 <Archive size={22} color="rgba(255,255,255,0.75)" />
@@ -194,7 +194,7 @@ export default function Dashboard({ isOnline, setPage }) {
               <div className="stat-num">{serverStats.archived_employees}</div>
               <div className="stat-lbl">Archived Employees</div>
             </div>
-    
+
             <div className="stat-box" style={{ background: 'linear-gradient(135deg, #3b0764, #7c3aed)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                 <FileSpreadsheet size={22} color="rgba(255,255,255,0.75)" />
@@ -202,7 +202,7 @@ export default function Dashboard({ isOnline, setPage }) {
               <div className="stat-num">{batches.length}</div>
               <div className="stat-lbl">DTR Batches Generated</div>
             </div>
-    
+
             <div className="stat-box" style={{ background: 'linear-gradient(135deg, #854d0e, #ca8a04)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
                 <Wallet size={22} color="rgba(255,255,255,0.75)" />

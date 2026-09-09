@@ -172,6 +172,7 @@ export default function LiveAttendance() {
   const [employees, setEmployees] = useState([]);
   const [proofModal, setProofModal] = useState({ isOpen: false, imageUrl: null, adminNotes: null });
   const [overwriteConfirm, setOverwriteConfirm] = useState(null);
+  const [dutyMismatchConfirm, setDutyMismatchConfirm] = useState({ isOpen: false, pendingScanType: null, message: '' });
 
   const [toast, setToast] = useState({ isOpen: false, type: 'success', message: '' });
   const showToast = (type, message) => setToast({ isOpen: true, type, message });
@@ -408,21 +409,8 @@ export default function LiveAttendance() {
       return;
     }
 
-    if (!skipConfirm) {
-      const empData = employeeMap[manualData.employee_id];
-      if (empData) {
-        const isArrival = manualData.scan_type.includes('ARRIVAL');
-        const hasArrival = empData.records['AM_ARRIVAL'] || empData.records['PM_ARRIVAL'];
-        const hasDeparture = empData.records['AM_DEPARTURE'] || empData.records['PM_DEPARTURE'];
-
-        if (isArrival && hasArrival) {
-          setOverwriteConfirm("This person has already logged in today. Are you sure you want to overwrite their existing arrival record?");
-          return;
-        } else if (!isArrival && hasDeparture) {
-          setOverwriteConfirm("This person has already logged out today. Are you sure you want to overwrite their existing departure record?");
-          return;
-        }
-      }
+    if (skipConfirm) {
+      // confirm_overwrite flag handled below
     }
 
     setSubmittingManual(true);
@@ -436,6 +424,7 @@ export default function LiveAttendance() {
       fd.append('admin_notes', manualData.admin_notes);
       if (manualData.anomaly_id) fd.append('anomaly_id', manualData.anomaly_id);
       if (proofFile) fd.append('proof_image', proofFile);
+      if (skipConfirm) fd.append('confirm_overwrite', 'true');
 
       await submitManualAttendance(fd);
       showToast('success', 'Manual attendance entry created.');
@@ -444,8 +433,12 @@ export default function LiveAttendance() {
       setManualData({ employee_id: '', scan_type: 'AM_ARRIVAL', time: new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }), date: todayPHT, location: '', admin_notes: '', anomaly_id: null });
       setProofFile(null);
       refreshAnomalies();
-    } catch {
-      showToast('error', 'Failed to create manual entry.');
+    } catch (err) {
+      if (err && err.error === 'OVERWRITE_CONFIRMATION_REQUIRED') {
+        setOverwriteConfirm(err.message);
+      } else {
+        showToast('error', 'Failed to create manual entry.');
+      }
     }
     setSubmittingManual(false);
   };
@@ -487,6 +480,16 @@ export default function LiveAttendance() {
           handleManualSubmit(null, true);
         }}
         onCancel={() => setOverwriteConfirm(null)}
+      />
+      <ConfirmModal
+        isOpen={dutyMismatchConfirm.isOpen}
+        title="Duty Mismatch"
+        message={dutyMismatchConfirm.message}
+        onConfirm={() => {
+          setManualData({ ...manualData, scan_type: dutyMismatchConfirm.pendingScanType });
+          setDutyMismatchConfirm({ isOpen: false, pendingScanType: null, message: '' });
+        }}
+        onCancel={() => setDutyMismatchConfirm({ isOpen: false, pendingScanType: null, message: '' })}
       />
 
       {/* Header */}
@@ -1076,7 +1079,15 @@ export default function LiveAttendance() {
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>Employee</label>
                 <select
                   value={manualData.employee_id}
-                  onChange={e => setManualData({ ...manualData, employee_id: e.target.value })}
+                  onChange={e => {
+                    const empId = e.target.value;
+                    const selectedEmp = employees.find(emp => emp.id.toString() === empId);
+                    let newScanType = manualData.scan_type;
+                    if (selectedEmp) {
+                      newScanType = selectedEmp.duty === 'PM' ? 'PM_ARRIVAL' : 'AM_ARRIVAL';
+                    }
+                    setManualData({ ...manualData, employee_id: empId, scan_type: newScanType });
+                  }}
                   style={inputStyle}
                   required
                 >
@@ -1089,16 +1100,57 @@ export default function LiveAttendance() {
 
               <div style={{ marginBottom: 14 }}>
                 <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>Scan Type</label>
-                <select
-                  value={manualData.scan_type}
-                  onChange={e => setManualData({ ...manualData, scan_type: e.target.value })}
-                  style={inputStyle}
-                >
-                  <option value="AM_ARRIVAL">AM Arrival</option>
-                  <option value="AM_DEPARTURE">AM Departure</option>
-                  <option value="PM_ARRIVAL">PM Arrival</option>
-                  <option value="PM_DEPARTURE">PM Departure</option>
-                </select>
+                {(() => {
+                  const selectedEmp = employees.find(emp => emp.id.toString() === manualData.employee_id?.toString());
+                  const empData = employeeMap[manualData.employee_id];
+                  const isToday = manualData.date === todayPHT;
+
+                  const getOptionStyle = (optType) => {
+                    let color = 'inherit';
+                    let labelSuffix = '';
+                    if (selectedEmp) {
+                      if ((selectedEmp.duty === 'PM' && optType.startsWith('AM')) || 
+                          (selectedEmp.duty === 'AM' && optType.startsWith('PM'))) {
+                        color = '#94a3b8';
+                      } else if (isToday && empData && empData.records[optType]) {
+                        color = '#16a34a'; // green
+                        labelSuffix = ' ✓';
+                      }
+                    }
+                    return { color, labelSuffix };
+                  };
+
+                  const amArr = getOptionStyle('AM_ARRIVAL');
+                  const amDep = getOptionStyle('AM_DEPARTURE');
+                  const pmArr = getOptionStyle('PM_ARRIVAL');
+                  const pmDep = getOptionStyle('PM_DEPARTURE');
+
+                  return (
+                    <select
+                      value={manualData.scan_type}
+                      onChange={e => {
+                        const newType = e.target.value;
+                        if (selectedEmp) {
+                          const duty = selectedEmp.duty;
+                          if (duty === 'AM' && newType.startsWith('PM')) {
+                            setDutyMismatchConfirm({ isOpen: true, pendingScanType: newType, message: 'This person is AM duty. Are you sure you want to select PM?' });
+                            return;
+                          } else if (duty === 'PM' && newType.startsWith('AM')) {
+                            setDutyMismatchConfirm({ isOpen: true, pendingScanType: newType, message: 'This person is PM duty. Are you sure you want to select AM?' });
+                            return;
+                          }
+                        }
+                        setManualData({ ...manualData, scan_type: newType });
+                      }}
+                      style={inputStyle}
+                    >
+                      <option value="AM_ARRIVAL" style={{ color: amArr.color, fontWeight: amArr.color === '#16a34a' ? '600' : 'normal' }}>AM Arrival{amArr.labelSuffix}</option>
+                      <option value="AM_DEPARTURE" style={{ color: amDep.color, fontWeight: amDep.color === '#16a34a' ? '600' : 'normal' }}>AM Departure{amDep.labelSuffix}</option>
+                      <option value="PM_ARRIVAL" style={{ color: pmArr.color, fontWeight: pmArr.color === '#16a34a' ? '600' : 'normal' }}>PM Arrival{pmArr.labelSuffix}</option>
+                      <option value="PM_DEPARTURE" style={{ color: pmDep.color, fontWeight: pmDep.color === '#16a34a' ? '600' : 'normal' }}>PM Departure{pmDep.labelSuffix}</option>
+                    </select>
+                  );
+                })()}
               </div>
 
               <div style={{ marginBottom: 14 }}>
@@ -1133,7 +1185,7 @@ export default function LiveAttendance() {
                       }}
                     />
                     {!isDateUnlocked && (
-                      <div 
+                      <div
                         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, cursor: 'pointer', zIndex: 2 }}
                         onClick={() => setShowDateUnlockModal(true)}
                         title="Click to unlock date editing"

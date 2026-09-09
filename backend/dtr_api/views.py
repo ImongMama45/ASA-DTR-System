@@ -942,12 +942,8 @@ def attendance_scan(request):
                     scan_type = 'AM_ARRIVAL'
                     if hour < 7:
                         anomaly_reason = f"Outside standard hours — {now_local.strftime('%H:%M')}"
-            elif has_am and not has_pm:
-                scan_type = 'PM_ARRIVAL'
-                if hour < 12 or hour > 19:
-                    anomaly_reason = f"Outside standard hours for PM — {now_local.strftime('%H:%M')}"
             else:
-                anomaly_reason = "Already logged PM shift"
+                anomaly_reason = "Already logged IN today"
                 is_blocked = True
 
     elif intent == 'OUT':
@@ -1226,18 +1222,65 @@ def attendance_manual(request):
         except (ValueError, TypeError, IndexError):
             pass
 
-    # Remove any existing record for this employee, for this EXACT scan_type, on this specific day.
-    # This ensures a Manual Entry overrides the existing entry instead of duplicating it or deleting unrelated scans.
+    # Remove any existing record for this employee for the same Category (Arrival/Departure) on this specific day.
+    # This prevents having 2 Arrivals (e.g. an AM and a PM) on the same day.
     day_start = base_local.replace(hour=0, minute=0, second=0, microsecond=0)
     day_end = day_start + timezone.timedelta(days=1)
     
+    confirm_overwrite = str(request.data.get('confirm_overwrite', 'false')).lower() == 'true'
+
+    is_arrival = scan_type.endswith('_ARRIVAL')
+    scan_types_to_replace = ['AM_ARRIVAL', 'PM_ARRIVAL'] if is_arrival else ['AM_DEPARTURE', 'PM_DEPARTURE']
+
+    existing_records = AttendanceRecord.objects.filter(
+        employee=employee,
+        scan_type__in=scan_types_to_replace,
+        timestamp__gte=day_start,
+        timestamp__lt=day_end
+    )
+
+    if existing_records.exists() and not confirm_overwrite:
+        date_display = date_str or base_local.strftime('%Y-%m-%d')
+        found_types = list(existing_records.values_list('scan_type', flat=True).distinct())
+        found_types_str = " and ".join([t.replace("_", " ") for t in found_types])
+        
+        return Response(
+            {'error': 'OVERWRITE_CONFIRMATION_REQUIRED', 'message': f'An entry already exists for {found_types_str} on {date_display}. Are you sure you want to overwrite it with {scan_type.replace("_", " ")}?'},
+            status=status.HTTP_409_CONFLICT
+        )
+
     with transaction.atomic():
-        AttendanceRecord.objects.filter(
+        from django.db.models import F, Q
+        
+        # Roll back tardiness and clean up old anomalies before deleting the overwritten records
+        for old_rec in existing_records:
+            if old_rec.scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL'):
+                old_ts = timezone.localtime(old_rec.timestamp)
+                threshold_h, threshold_m = LATE_THRESHOLDS[old_rec.scan_type]
+                threshold_dt = old_ts.replace(hour=threshold_h, minute=threshold_m, second=0, microsecond=0)
+                
+                is_am = (old_rec.scan_type == 'AM_ARRIVAL')
+                duty_mismatch = (employee.duty == 'AM' and not is_am) or (employee.duty == 'PM' and is_am)
+                
+                if not duty_mismatch and old_ts > threshold_dt:
+                    mins_late = int((old_ts - threshold_dt).total_seconds() // 60)
+                    yr, mo, cut = _cutoff_for_date(old_ts.date())
+                    EmployeeTardinessRecord.objects.filter(
+                        employee=employee, year=yr, month=mo, cutoff=cut
+                    ).update(
+                        late_count=F('late_count') - 1,
+                        minutes_late_total=F('minutes_late_total') - mins_late
+                    )
+        
+        AttendanceAnomaly.objects.filter(
             employee=employee,
-            scan_type=scan_type,
             timestamp__gte=day_start,
             timestamp__lt=day_end
+        ).filter(
+            Q(reason__startswith='LATE_ARRIVAL') | Q(reason__startswith='WRONG_SHIFT')
         ).delete()
+
+        existing_records.delete()
 
         record = AttendanceRecord.objects.create(
             employee=employee,
