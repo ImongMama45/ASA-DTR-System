@@ -7,7 +7,7 @@ import {
   generateTime, cutoffLabel, daysInMonth, formatUserId
 } from '../utils/dateUtils';
 import { fetchEmployees, fetchBatches, createServerBatch, fetchEmployeeAttendance, fetchDTREndpoint, setDTREndpoint, fetchEmployeeAttendanceRange } from '../hooks/useSync';
-import { AlertTriangle, Users, CalendarDays, CheckCircle2, Check, X, Calendar, Loader2, Zap, Gift, Flag, ChevronDown, ChevronUp, Info, Edit, Trash2 } from 'lucide-react';
+import { AlertTriangle, Users, CalendarDays, CheckCircle2, Check, X, Calendar, Loader2, Zap, Gift, Flag, ChevronDown, ChevronUp, Info, Edit, Trash2, Globe } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 
 export default function Generator({ onDone, isOnline }) {
@@ -54,6 +54,7 @@ export default function Generator({ onDone, isOnline }) {
   const [bonusDays, setBonusDays] = useState({}); // { empId: Set<day> }
   const [absentDays, setAbsentDays] = useState({}); // { empId: Set<day> }
   const [showBonusModal, setShowBonusModal] = useState(false);
+  const [bonusModalScope, setBonusModalScope] = useState('single'); // 'single' | 'global'
   const [dutyMode, setDutyMode] = useState('bonus');
   const [cleanupEmpIdx, setCleanupEmpIdx] = useState(0);
 
@@ -874,9 +875,9 @@ export default function Generator({ onDone, isOnline }) {
                   const rawAmIn = parseHM(row.arrival, false), rawAmOut = parseHM(row.departure, false);
                   const rawPmIn = parseHM(row.pmArrival, true), rawPmOut = parseHM(row.pmDeparture, true);
 
-                  const isWrongShift = row.dutyMismatch ||
+                  const isWrongShift = Boolean(row.dutyMismatch ||
                     (emp.duty === 'AM' && (rawPmIn || rawPmOut)) ||
-                    (emp.duty === 'PM' && (rawAmIn || rawAmOut));
+                    (emp.duty === 'PM' && (rawAmIn || rawAmOut)));
 
                   let isLate = false, isUndertime = false, isOvertime = false, duration = 0;
                   if (!isWrongShift) {
@@ -933,9 +934,9 @@ export default function Generator({ onDone, isOnline }) {
                         let amIn = parseHM(row.arrival, false), amOut = parseHM(row.departure, false);
                         let pmIn = parseHM(row.pmArrival, true), pmOut = parseHM(row.pmDeparture, true);
 
-                        const isWrongShift = row.dutyMismatch ||
+                        const isWrongShift = Boolean(row.dutyMismatch ||
                           (emp.duty === 'AM' && (pmIn || pmOut)) ||
-                          (emp.duty === 'PM' && (amIn || amOut));
+                          (emp.duty === 'PM' && (amIn || amOut)));
 
                         let isLate = false, isUndertime = false, isOvertime = false, duration = 0;
                         if (!isWrongShift) {
@@ -1021,8 +1022,11 @@ export default function Generator({ onDone, isOnline }) {
                   </button>
                 )
               })()}
-              <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => setShowBonusModal(true)}>
+              <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => { setBonusModalScope('single'); setShowBonusModal(true); }}>
                 <Edit size={14} /> Edit Duty
+              </button>
+              <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => { setBonusModalScope('global'); setShowBonusModal(true); }}>
+                <Globe size={14} /> Global Edit Duty
               </button>
               <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => setShowEndpointModal(true)}>
                 <Calendar size={14} />
@@ -1208,9 +1212,9 @@ export default function Generator({ onDone, isOnline }) {
               const rawPmOut = parseHM(isForcedAbsent ? '' : row.pmDeparture, true);
 
               // Anomaly checks
-              const isWrongShift = row.dutyMismatch ||
+              const isWrongShift = Boolean(row.dutyMismatch ||
                 (emp.duty === 'AM' && (rawPmIn || rawPmOut)) ||
-                (emp.duty === 'PM' && (rawAmIn || rawAmOut));
+                (emp.duty === 'PM' && (rawAmIn || rawAmOut)));
 
               let isLate = false;
               let isUndertime = false;
@@ -1497,12 +1501,15 @@ export default function Generator({ onDone, isOnline }) {
       {showBonusModal && (
         <div className="modal-overlay">
           <div className="modal-content card" style={{ maxWidth: 700, margin: '0 auto' }}>
-            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><Edit size={20} /> Edit Duty</h3>
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+              {bonusModalScope === 'global' ? <Globe size={20} /> : <Edit size={20} />}
+              {bonusModalScope === 'global' ? 'Global Edit Duty' : 'Edit Duty'}
+            </h3>
 
             <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, padding: '8px 12px', background: dutyMode === 'bonus' ? '#f0fdf4' : '#f8fafc', border: `1px solid ${dutyMode === 'bonus' ? '#22c55e' : '#e2e8f0'}`, borderRadius: 6 }}>
                 <input type="radio" name="dutyMode" value="bonus" checked={dutyMode === 'bonus'} onChange={() => setDutyMode('bonus')} />
-                <strong>🎁 Add Bonus Day</strong>
+                <strong>Add / Make Present</strong>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, padding: '8px 12px', background: dutyMode === 'absent' ? '#fef2f2' : '#f8fafc', border: `1px solid ${dutyMode === 'absent' ? '#ef4444' : '#e2e8f0'}`, borderRadius: 6 }}>
                 <input type="radio" name="dutyMode" value="absent" checked={dutyMode === 'absent'} onChange={() => setDutyMode('absent')} />
@@ -1512,23 +1519,28 @@ export default function Generator({ onDone, isOnline }) {
 
             <div className="alert alert-info" style={{ fontSize: 11 }}>
               {dutyMode === 'bonus'
-                ? "Click a day to mark it as a Bonus Day. If an employee has no time-in for this day, the system will fill it with a perfect generated time."
-                : "Click a day to Force Delete it. This will mark the day as absent and wipe any existing scanned logs for that day."}
+                ? `Click a day to mark it as a Bonus Day${bonusModalScope === 'global' ? ' for ALL employees' : ''}. If an employee has no time-in for this day, the system will fill it with a perfect generated time.`
+                : `Click a day to Force Delete it${bonusModalScope === 'global' ? ' for ALL employees' : ''}. This will mark the day as absent and wipe any existing scanned logs for that day.`}
             </div>
 
             <div className="day-grid">
               {(() => {
                 const curEmp = liveDTRs[cleanupEmpIdx]?.emp;
-                if (!curEmp) return null;
-                const empBonus = bonusDays[curEmp.id] || new Set();
-                const empAbsent = absentDays[curEmp.id] || new Set();
+                if (!curEmp && bonusModalScope === 'single') return null;
+
+                const allHaveBonus = (day) => liveDTRs.every(dtr => (bonusDays[dtr.emp.id] || new Set()).has(day));
+                const allHaveAbsent = (day) => liveDTRs.every(dtr => (absentDays[dtr.emp.id] || new Set()).has(day));
+
+                const empBonus = bonusModalScope === 'single' ? (bonusDays[curEmp.id] || new Set()) : null;
+                const empAbsent = bonusModalScope === 'single' ? (absentDays[curEmp.id] || new Set()) : null;
 
                 return getDatesInCutoff(config.year, config.month, config.cutoff).map(d => {
                   const day = d.getDate();
                   const isWknd = isWeekend(d);
                   const isHol = globalHolidays.has(day);
-                  const isBonus = empBonus.has(day);
-                  const isAbsent = empAbsent.has(day);
+
+                  const isBonus = bonusModalScope === 'global' ? allHaveBonus(day) : empBonus.has(day);
+                  const isAbsent = bonusModalScope === 'global' ? allHaveAbsent(day) : empAbsent.has(day);
 
                   let status = 'present';
                   if (isWknd) status = 'weekend';
@@ -1543,31 +1555,98 @@ export default function Generator({ onDone, isOnline }) {
                       style={{ border: isAbsent ? '2px solid #ef4444' : (isBonus ? '2px solid #22c55e' : undefined) }}
                       onClick={() => {
                         if (isWknd || isHol) return;
-                        if (dutyMode === 'bonus') {
-                          setBonusDays(prev => {
-                            const empSet = new Set(prev[curEmp.id] || []);
-                            empSet.has(day) ? empSet.delete(day) : empSet.add(day);
-                            return { ...prev, [curEmp.id]: empSet };
-                          });
-                          if (!empBonus.has(day)) {
-                            setAbsentDays(prev => {
-                              const empSet = new Set(prev[curEmp.id] || []);
-                              empSet.delete(day);
-                              return { ...prev, [curEmp.id]: empSet };
-                            });
+
+                        if (bonusModalScope === 'global') {
+                          if (dutyMode === 'bonus') {
+                            if (isBonus) {
+                              setBonusDays(prev => {
+                                const next = { ...prev };
+                                liveDTRs.forEach(dtr => {
+                                  const s = new Set(next[dtr.emp.id] || []);
+                                  s.delete(day);
+                                  next[dtr.emp.id] = s;
+                                });
+                                return next;
+                              });
+                            } else {
+                              setBonusDays(prev => {
+                                const next = { ...prev };
+                                liveDTRs.forEach(dtr => {
+                                  const s = new Set(next[dtr.emp.id] || []);
+                                  s.add(day);
+                                  next[dtr.emp.id] = s;
+                                });
+                                return next;
+                              });
+                              setAbsentDays(prev => {
+                                const next = { ...prev };
+                                liveDTRs.forEach(dtr => {
+                                  const s = new Set(next[dtr.emp.id] || []);
+                                  s.delete(day);
+                                  next[dtr.emp.id] = s;
+                                });
+                                return next;
+                              });
+                            }
+                          } else {
+                            if (isAbsent) {
+                              setAbsentDays(prev => {
+                                const next = { ...prev };
+                                liveDTRs.forEach(dtr => {
+                                  const s = new Set(next[dtr.emp.id] || []);
+                                  s.delete(day);
+                                  next[dtr.emp.id] = s;
+                                });
+                                return next;
+                              });
+                            } else {
+                              setAbsentDays(prev => {
+                                const next = { ...prev };
+                                liveDTRs.forEach(dtr => {
+                                  const s = new Set(next[dtr.emp.id] || []);
+                                  s.add(day);
+                                  next[dtr.emp.id] = s;
+                                });
+                                return next;
+                              });
+                              setBonusDays(prev => {
+                                const next = { ...prev };
+                                liveDTRs.forEach(dtr => {
+                                  const s = new Set(next[dtr.emp.id] || []);
+                                  s.delete(day);
+                                  next[dtr.emp.id] = s;
+                                });
+                                return next;
+                              });
+                            }
                           }
                         } else {
-                          setAbsentDays(prev => {
-                            const empSet = new Set(prev[curEmp.id] || []);
-                            empSet.has(day) ? empSet.delete(day) : empSet.add(day);
-                            return { ...prev, [curEmp.id]: empSet };
-                          });
-                          if (!empAbsent.has(day)) {
+                          if (dutyMode === 'bonus') {
                             setBonusDays(prev => {
                               const empSet = new Set(prev[curEmp.id] || []);
-                              empSet.delete(day);
+                              empSet.has(day) ? empSet.delete(day) : empSet.add(day);
                               return { ...prev, [curEmp.id]: empSet };
                             });
+                            if (!isBonus) {
+                              setAbsentDays(prev => {
+                                const empSet = new Set(prev[curEmp.id] || []);
+                                empSet.delete(day);
+                                return { ...prev, [curEmp.id]: empSet };
+                              });
+                            }
+                          } else {
+                            setAbsentDays(prev => {
+                              const empSet = new Set(prev[curEmp.id] || []);
+                              empSet.has(day) ? empSet.delete(day) : empSet.add(day);
+                              return { ...prev, [curEmp.id]: empSet };
+                            });
+                            if (!isAbsent) {
+                              setBonusDays(prev => {
+                                const empSet = new Set(prev[curEmp.id] || []);
+                                empSet.delete(day);
+                                return { ...prev, [curEmp.id]: empSet };
+                              });
+                            }
                           }
                         }
                       }}
