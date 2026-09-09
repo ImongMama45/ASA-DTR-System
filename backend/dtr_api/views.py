@@ -1264,10 +1264,12 @@ def attendance_manual(request):
         return Response({'error': 'Photo proof is required for manual entry.'}, status=status.HTTP_400_BAD_REQUEST)
 
     proof_path = ''
+    proof_public_id = ''
     try:
         import cloudinary.uploader
         upload_result = cloudinary.uploader.upload(proof_file, folder="attendance_proofs")
-        proof_path = upload_result.get('secure_url')
+        proof_path      = upload_result.get('secure_url')
+        proof_public_id = upload_result.get('public_id', '')
     except Exception as e:
         logger.error("Cloudinary upload failed for attendance proof: %s", e)
         return Response({'error': 'Failed to upload proof image.'}, status=status.HTTP_502_BAD_GATEWAY)
@@ -1371,6 +1373,7 @@ def attendance_manual(request):
             source='MANUAL',
             location=location,
             proof_image=proof_path,
+            proof_image_public_id=proof_public_id,
             admin_notes=admin_notes,
             linked_anomaly=linked_anomaly,
         )

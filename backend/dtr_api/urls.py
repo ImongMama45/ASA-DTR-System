@@ -2,6 +2,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views
 from . import auth_views
+from . import storage_views
 
 router = DefaultRouter()
 router.register(r'employees', views.EmployeeViewSet, basename='employee')
@@ -59,4 +60,12 @@ urlpatterns = [
     path('attendance/tardiness/', views.attendance_tardiness, name='attendance-tardiness'),
     # ── DTR Endpoint ────────────────────────────────────────────────────────────
     path('dtr/endpoint/', views.dtr_endpoint_view, name='dtr-endpoint'),
+    # ── Storage Management (SuperAdmin only) ────────────────────────────────────
+    path('storage/usage/',        storage_views.storage_usage,         name='storage-usage'),
+    path('storage/gallery/',      storage_views.storage_gallery,       name='storage-gallery'),
+    path('storage/gallery/delete/', storage_views.storage_gallery_delete, name='storage-gallery-delete'),
+    path('storage/bulk-cleanup/', storage_views.bulk_cleanup,          name='storage-bulk-cleanup'),
+    path('storage/orphans/',      storage_views.storage_orphans,       name='storage-orphans'),
+    path('storage/orphans/delete/', storage_views.storage_orphans_delete, name='storage-orphans-delete'),
+    path('storage/audit-log/',    storage_views.storage_audit_log,     name='storage-audit-log'),
 ]

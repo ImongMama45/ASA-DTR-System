@@ -13,10 +13,11 @@ import FundTracker from './pages/FundTracker';
 import UserManagement from './pages/UserManagement';
 import UserSettings from './pages/Settings';
 import LiveAttendance from './pages/LiveAttendance';
+import DataManagement from './pages/DataManagement';
 import CameraModal from './components/CameraModal';
 import ConfirmModal from './components/ConfirmModal';
 import { useSync } from './hooks/useSync';
-import { LayoutDashboard, Home, Users, Settings as SettingsIcon, Printer, Wallet, ShieldAlert, GraduationCap, UserCircle, Menu, X, ChevronRight, Activity, Camera, LogOut, Wifi, WifiOff } from 'lucide-react';
+import { LayoutDashboard, Home, Users, Settings as SettingsIcon, Printer, Wallet, ShieldAlert, GraduationCap, UserCircle, Menu, X, ChevronRight, Activity, Camera, LogOut, Wifi, WifiOff, HardDrive } from 'lucide-react';
 import './App.css';
 
 const PAGE_LABELS = {
@@ -29,11 +30,12 @@ const PAGE_LABELS = {
   users: 'User Management',
   settings: 'User Settings',
   'live-attendance': 'Live Attendance',
+  'data-management': 'Data & Storage Management',
 };
 
 // ─── Inner app — only rendered when authenticated ─────────────────────────────
 function AuthenticatedApp() {
-  const { user, logout, isSuperAdmin, canManageEmployees, canCreateDTR, canScanAttendance, canViewUsers } = useAuth();
+  const { user, logout, isSuperAdmin, canManageEmployees, canCreateDTR, canScanAttendance, canViewUsers, canManageStorage } = useAuth();
   const { isOnline, isSyncing } = useSync();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -76,6 +78,11 @@ function AuthenticatedApp() {
         { id: 'review', label: 'Review & Export', icon: <Printer size={18} /> }]
       : []),
     { id: 'settings', label: 'User Settings', icon: <UserCircle size={18} /> },
+
+    { type: 'header', label: 'DATA' },
+    ...(canManageStorage
+      ? [{ id: 'data-management', label: 'Data & Storage', icon: <HardDrive size={18} /> }]
+      : []),
   ];
 
   function navigate(id) {
@@ -292,6 +299,7 @@ function AuthenticatedApp() {
           {page === 'settings' && <UserSettings />}
           {page === 'users' && canViewUsers && <UserManagement isOnline={isOnline} />}
           {page === 'live-attendance' && <LiveAttendance />}
+          {page === 'data-management' && canManageStorage && <DataManagement isOnline={isOnline} />}
         </main>
       </div>
 

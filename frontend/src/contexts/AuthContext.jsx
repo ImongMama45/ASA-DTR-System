@@ -131,6 +131,7 @@ export function AuthProvider({ children }) {
     // President can view user list, create users, set passwords, change roles — but NOT deactivate
     canViewUsers: ['SuperAdmin', 'President'].includes(user?.role),
     canScanAttendance: !!user?.role && user?.role !== 'Member',
+    canManageStorage: user?.role === 'SuperAdmin',
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

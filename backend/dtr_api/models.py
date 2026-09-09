@@ -64,6 +64,7 @@ class UserProfile(models.Model):
     employee = models.OneToOneField(Employee, on_delete=models.SET_NULL, null=True, blank=True, related_name='user_profile')
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='Member')
     profile_pic = models.URLField(max_length=500, blank=True, null=True)  # Cloudinary URL
+    cloudinary_public_id = models.CharField(max_length=300, blank=True, null=True)  # Stored on upload; fallback: regex-extracted from profile_pic
     last_seen = models.DateTimeField(null=True, blank=True)  # Updated on every authenticated request
 
     def __str__(self):
@@ -337,7 +338,8 @@ class AttendanceRecord(models.Model):
     scanned_by_role = models.CharField(max_length=20, blank=True)
     source = models.CharField(max_length=10, choices=SOURCE_CHOICES, default='SCAN')
     location = models.CharField(max_length=200, blank=True)
-    proof_image = models.CharField(max_length=500, blank=True, null=True)  # Supabase Storage path for MANUAL overrides
+    proof_image = models.CharField(max_length=500, blank=True, null=True)  # Cloudinary URL for MANUAL overrides
+    proof_image_public_id = models.CharField(max_length=300, blank=True, null=True)  # Stored on upload; fallback: regex-extracted from proof_image
     admin_notes = models.TextField(blank=True)
     linked_anomaly = models.ForeignKey(
         'AttendanceAnomaly', on_delete=models.SET_NULL, null=True, blank=True,
@@ -415,3 +417,27 @@ class EmployeeTardinessRecord(models.Model):
             f"{self.employee.name} — {self.year}/{self.month:02d} "
             f"cutoff {self.cutoff}: {self.late_count} late"
         )
+
+
+class StorageAuditLog(models.Model):
+    """Immutable record of every destructive storage action performed by a SuperAdmin."""
+    ACTION_CHOICES = [
+        ('DELETE_PROFILE_PIC', 'Deleted Profile Picture'),
+        ('DELETE_PROOF_IMAGE', 'Deleted Attendance Proof'),
+        ('BULK_CLEANUP',       'Bulk Cleanup Run'),
+        ('DELETE_ORPHAN',      'Deleted Orphaned Upload'),
+    ]
+    actor       = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='storage_audit_logs')
+    actor_name  = models.CharField(max_length=200, blank=True)  # snapshot — survives user deletion
+    action      = models.CharField(max_length=30, choices=ACTION_CHOICES)
+    target_type = models.CharField(max_length=50)    # "ProfilePic" | "AttendanceProof" | "Orphan"
+    target_id   = models.CharField(max_length=100, blank=True, null=True)  # DB row pk, if any
+    public_id   = models.CharField(max_length=300, blank=True)  # Cloudinary public_id destroyed
+    detail      = models.JSONField(default=dict)     # e.g. {"sa_name": "...", "count": 12}
+    created_at  = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"[{self.action}] by {self.actor_name} at {self.created_at}"
