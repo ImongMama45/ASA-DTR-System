@@ -65,6 +65,7 @@ class UserProfile(models.Model):
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='Member')
     profile_pic = models.URLField(max_length=500, blank=True, null=True)  # Cloudinary URL
     cloudinary_public_id = models.CharField(max_length=300, blank=True, null=True)  # Stored on upload; fallback: regex-extracted from profile_pic
+    profile_pic_uploaded_at = models.DateTimeField(null=True, blank=True)
     last_seen = models.DateTimeField(null=True, blank=True)  # Updated on every authenticated request
 
     def __str__(self):

@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   HardDrive, Trash2, Search, RefreshCw, AlertTriangle, Download,
   ChevronDown, ChevronUp, X, ZoomIn, Loader2, Image, FileSearch,
-  ClipboardList, Shield
+  ClipboardList, Shield, ImageOff
 } from 'lucide-react';
 
 const API = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -27,8 +27,8 @@ function csvDownload(rows, filename) {
   const keys = Object.keys(rows[0]);
   const lines = [keys.join(','), ...rows.map(r => keys.map(k => JSON.stringify(r[k] ?? '')).join(','))];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
   URL.revokeObjectURL(url);
 }
@@ -87,68 +87,68 @@ function CreditsGauge({ used, limit }) {
 function ImageCard({ item, onDelete, onExpand }) {
   const isActive = item.employee_is_active;
   const badgeColor = isActive ? '#22c55e' : '#94a3b8';
-  const badgeLabel = isActive === null ? 'Unknown' : isActive ? 'Active' : 'Archived';
+  const [imgError, setImgError] = useState(false);
 
   return (
     <div style={{
-      background: '#1e293b',
-      border: '1px solid #334155',
-      borderRadius: 12,
-      overflow: 'hidden',
       position: 'relative',
-      transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+      aspectRatio: '1',
+      background: '#0f172a',
+      borderRadius: 10,
+      overflow: 'hidden',
+      cursor: 'zoom-in',
+      boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
     }}
-      onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = '0 8px 24px rgba(0,0,0,0.3)'; }}
-      onMouseLeave={e => { e.currentTarget.style.transform = ''; e.currentTarget.style.boxShadow = ''; }}
+      onMouseEnter={e => { e.currentTarget.querySelector('.overlay-ui').style.opacity = 1; }}
+      onMouseLeave={e => { e.currentTarget.querySelector('.overlay-ui').style.opacity = 0; }}
+      onClick={() => onExpand(item)}
     >
-      {/* Thumbnail */}
-      <div style={{ position: 'relative', aspectRatio: '1', background: '#0f172a', cursor: 'zoom-in' }}
-        onClick={() => onExpand(item)}>
+      {imgError ? (
+        <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#475569' }}>
+          <ImageOff size={24} style={{ marginBottom: 4 }} />
+          <span style={{ fontSize: 10, fontWeight: 600 }}>Missing File</span>
+        </div>
+      ) : (
         <img
           src={item.thumbnail_url || item.url}
           alt={item.owner_name}
           loading="lazy"
           style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          onError={e => { e.target.style.display = 'none'; }}
+          onError={() => setImgError(true)}
         />
-        <div style={{
-          position: 'absolute', inset: 0,
-          background: 'rgba(0,0,0,0)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          opacity: 0, transition: 'opacity 0.2s',
-        }}
-          onMouseEnter={e => e.currentTarget.style.opacity = 1}
-          onMouseLeave={e => e.currentTarget.style.opacity = 0}
-        >
-          <ZoomIn size={28} color="white" />
-        </div>
-      </div>
+      )}
 
-      {/* Card body */}
-      <div style={{ padding: '10px 12px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 600, color: '#f1f5f9', marginBottom: 2 }}>{item.owner_name}</div>
-            <div style={{ fontSize: 11, color: '#64748b' }}>
-              {item.type === 'proof_image' ? `Proof · ${fmtDate(item.uploaded_at)}` : 'Profile Photo'}
+      {/* Overlay UI (Name + Delete) */}
+      <div className="overlay-ui" style={{
+        position: 'absolute', inset: 0,
+        background: 'linear-gradient(to bottom, rgba(0,0,0,0.4) 0%, transparent 40%, transparent 60%, rgba(0,0,0,0.8) 100%)',
+        opacity: 0, transition: 'opacity 0.2s',
+        display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: 10
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            onClick={e => { e.stopPropagation(); onDelete(item); }}
+            style={{
+              background: '#ef4444', border: 'none', borderRadius: '50%',
+              width: 30, height: 30, display: 'flex', alignItems: 'center', justifyContent: 'center',
+              color: 'white', cursor: 'pointer', boxShadow: '0 2px 6px rgba(0,0,0,0.4)'
+            }}
+            title="Delete Image"
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+            <div style={{ width: 8, height: 8, borderRadius: '50%', background: badgeColor }} title={isActive ? 'Active' : 'Archived'} />
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {item.owner_name}
             </div>
           </div>
-          <span style={{ fontSize: 10, padding: '2px 7px', borderRadius: 20, background: badgeColor + '22', color: badgeColor, fontWeight: 600, whiteSpace: 'nowrap' }}>
-            {badgeLabel}
-          </span>
+          <div style={{ fontSize: 10, color: '#cbd5e1' }}>
+            {item.type === 'proof_image' ? 'Attendance Proof' : 'Profile Photo'}
+          </div>
         </div>
-        <button
-          onClick={() => onDelete(item)}
-          style={{
-            marginTop: 8, width: '100%', padding: '5px 0', display: 'flex', alignItems: 'center',
-            justifyContent: 'center', gap: 5, background: 'transparent', border: '1px solid #ef444455',
-            borderRadius: 7, color: '#ef4444', fontSize: 12, cursor: 'pointer', transition: 'background 0.15s',
-          }}
-          onMouseEnter={e => e.currentTarget.style.background = '#ef444422'}
-          onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
-        >
-          <Trash2 size={13} /> Delete
-        </button>
       </div>
     </div>
   );
@@ -260,14 +260,15 @@ export default function DataManagement({ isOnline }) {
 
   // ── State ──────────────────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState('gallery');  // gallery | orphans | audit
-  const [usage, setUsage]         = useState(null);
+  const [usage, setUsage] = useState(null);
   const [usageLoading, setUsageLoading] = useState(true);
 
   // Gallery
+  const [gallerySearch, setGallerySearch] = useState('');
   const [galleryType, setGalleryType] = useState('all');
   const [gallerySort, setGallerySort] = useState('newest');
   const [galleryStatus, setGalleryStatus] = useState('all');
-  const [gallery, setGallery]       = useState([]);
+  const [gallery, setGallery] = useState([]);
   const [galleryPage, setGalleryPage] = useState(1);
   const [galleryTotal, setGalleryTotal] = useState(0);
   const [galleryPages, setGalleryPages] = useState(1);
@@ -278,23 +279,23 @@ export default function DataManagement({ isOnline }) {
   const [deleteError, setDeleteError] = useState('');
 
   // Bulk cleanup
-  const [bulkOpen, setBulkOpen]           = useState(false);
-  const [bulkDays, setBulkDays]           = useState(90);
-  const [bulkPreview, setBulkPreview]     = useState(null);
-  const [bulkLoading, setBulkLoading]     = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkDays, setBulkDays] = useState(90);
+  const [bulkPreview, setBulkPreview] = useState(null);
+  const [bulkLoading, setBulkLoading] = useState(false);
 
   // Orphans
-  const [orphans, setOrphans]             = useState(null);
+  const [orphans, setOrphans] = useState(null);
   const [orphanLoading, setOrphanLoading] = useState(false);
   const [selectedOrphans, setSelectedOrphans] = useState(new Set());
-  const [orphanDeleting, setOrphanDeleting]   = useState(false);
+  const [orphanDeleting, setOrphanDeleting] = useState(false);
 
   // Audit log
-  const [auditRows, setAuditRows]         = useState([]);
-  const [auditPage, setAuditPage]         = useState(1);
-  const [auditTotal, setAuditTotal]       = useState(0);
-  const [auditPages, setAuditPages]       = useState(1);
-  const [auditLoading, setAuditLoading]   = useState(false);
+  const [auditRows, setAuditRows] = useState([]);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditPages, setAuditPages] = useState(1);
+  const [auditLoading, setAuditLoading] = useState(false);
 
   // ── Fetchers ───────────────────────────────────────────────────────────────
   const fetchUsage = useCallback(async () => {
@@ -302,25 +303,25 @@ export default function DataManagement({ isOnline }) {
     try {
       const res = await authFetch(`${API}/storage/usage/`);
       if (res.ok) setUsage((await res.json()).cloudinary);
-    } catch {}
+    } catch { }
     setUsageLoading(false);
   }, [authFetch]);
 
-  const fetchGallery = useCallback(async (page = 1) => {
+  const fetchGallery = useCallback(async (page = 1, append = false) => {
     setGalleryLoading(true);
     try {
-      const params = new URLSearchParams({ type: galleryType, sort: gallerySort, status: galleryStatus, page });
+      const params = new URLSearchParams({ type: galleryType, sort: gallerySort, status: galleryStatus, page, search: gallerySearch });
       const res = await authFetch(`${API}/storage/gallery/?${params}`);
       if (res.ok) {
         const data = await res.json();
-        setGallery(data.results);
+        setGallery(prev => append ? [...prev, ...data.results] : data.results);
         setGalleryTotal(data.total);
         setGalleryPages(data.num_pages);
         setGalleryPage(page);
       }
-    } catch {}
+    } catch { }
     setGalleryLoading(false);
-  }, [authFetch, galleryType, gallerySort, galleryStatus]);
+  }, [authFetch, galleryType, gallerySort, galleryStatus, gallerySearch]);
 
   const fetchAudit = useCallback(async (page = 1) => {
     setAuditLoading(true);
@@ -333,12 +334,19 @@ export default function DataManagement({ isOnline }) {
         setAuditPages(data.num_pages);
         setAuditPage(page);
       }
-    } catch {}
+    } catch { }
     setAuditLoading(false);
   }, [authFetch]);
 
   useEffect(() => { fetchUsage(); }, [fetchUsage]);
-  useEffect(() => { if (activeTab === 'gallery') fetchGallery(1); }, [galleryType, gallerySort, galleryStatus]);
+
+  // Debounced gallery fetch
+  useEffect(() => {
+    if (activeTab !== 'gallery') return;
+    const t = setTimeout(() => fetchGallery(1, false), 400);
+    return () => clearTimeout(t);
+  }, [fetchGallery, activeTab]);
+
   useEffect(() => { if (activeTab === 'audit') fetchAudit(1); }, [activeTab]);
 
   // ── Delete ─────────────────────────────────────────────────────────────────
@@ -356,7 +364,10 @@ export default function DataManagement({ isOnline }) {
       const data = await res.json();
       if (!res.ok) { setDeleteError(data.message || data.error || 'Delete failed.'); return; }
       setDeleteTarget(null);
-      fetchGallery(galleryPage);
+
+      // Opt: remove from local state without refetch to maintain infinite scroll position
+      setGallery(prev => prev.filter(x => x.id !== item.id || x.type !== item.type));
+      setGalleryTotal(prev => Math.max(0, prev - 1));
       fetchUsage();
     } catch (e) { setDeleteError('Network error.'); }
     setDeleteLoading(false);
@@ -372,7 +383,7 @@ export default function DataManagement({ isOnline }) {
         body: JSON.stringify({ type: 'proof_image', older_than_days: bulkDays, dry_run: true }),
       });
       if (res.ok) setBulkPreview(await res.json());
-    } catch {}
+    } catch { }
     setBulkLoading(false);
   }
 
@@ -387,7 +398,7 @@ export default function DataManagement({ isOnline }) {
       setBulkPreview(null);
       fetchGallery(1);
       fetchUsage();
-    } catch {}
+    } catch { }
     setBulkLoading(false);
   }
 
@@ -397,7 +408,7 @@ export default function DataManagement({ isOnline }) {
     try {
       const res = await authFetch(`${API}/storage/orphans/`);
       if (res.ok) setOrphans(await res.json());
-    } catch {}
+    } catch { }
     setOrphanLoading(false);
   }
 
@@ -413,7 +424,7 @@ export default function DataManagement({ isOnline }) {
       setOrphans(prev => prev ? { ...prev, orphans: prev.orphans.filter(o => !selectedOrphans.has(o.public_id)) } : null);
       setSelectedOrphans(new Set());
       fetchUsage();
-    } catch {}
+    } catch { }
     setOrphanDeleting(false);
   }
 
@@ -428,15 +439,6 @@ export default function DataManagement({ isOnline }) {
   return (
     <div style={{ maxWidth: 1200, margin: '0 auto', padding: '0 0 40px' }}>
 
-      {/* ── Page Header ─────────────────────────────────────────────────────── */}
-      <div style={{ marginBottom: 24 }}>
-        <h1 style={{ fontSize: 22, fontWeight: 700, color: '#f1f5f9', margin: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
-          <HardDrive size={22} color="#6366f1" /> Data & Storage Management
-        </h1>
-        <p style={{ color: '#64748b', fontSize: 14, marginTop: 4 }}>
-          Monitor Cloudinary usage · prune attachments · view audit trail. Core attendance records are never modified here.
-        </p>
-      </div>
 
       {/* ── Storage Overview ─────────────────────────────────────────────────── */}
       <div style={{
@@ -494,21 +496,31 @@ export default function DataManagement({ isOnline }) {
         <>
           {/* Filter bar */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 16, alignItems: 'center' }}>
+            <div style={{ position: 'relative' }}>
+              <Search size={14} color="#64748b" style={{ position: 'absolute', left: 12, top: 10 }} />
+              <input
+                type="text"
+                placeholder="Search name..."
+                value={gallerySearch}
+                onChange={e => setGallerySearch(e.target.value)}
+                style={{ padding: '8px 12px 8px 32px', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 8, color: '#0f172a', fontSize: 13, width: 200 }}
+              />
+            </div>
             <select value={galleryType} onChange={e => setGalleryType(e.target.value)}
-              style={{ padding: '7px 12px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#f1f5f9', fontSize: 13 }}>
+              style={{ padding: '8px 12px', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 8, color: '#0f172a', fontSize: 13 }}>
               <option value="all">All Types</option>
               <option value="profile_pic">Profile Pictures</option>
               <option value="proof_image">Attendance Proofs</option>
             </select>
             <select value={gallerySort} onChange={e => setGallerySort(e.target.value)}
-              style={{ padding: '7px 12px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#f1f5f9', fontSize: 13 }}>
+              style={{ padding: '8px 12px', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 8, color: '#0f172a', fontSize: 13 }}>
               <option value="newest">Newest First</option>
               <option value="oldest">Oldest First</option>
               <option value="active_first">Active SAs First</option>
               <option value="archived_first">Archived SAs First</option>
             </select>
             <select value={galleryStatus} onChange={e => setGalleryStatus(e.target.value)}
-              style={{ padding: '7px 12px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#f1f5f9', fontSize: 13 }}>
+              style={{ padding: '8px 12px', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 8, color: '#0f172a', fontSize: 13 }}>
               <option value="all">All Status</option>
               <option value="active">Active SAs</option>
               <option value="archived">Archived SAs</option>
@@ -517,34 +529,60 @@ export default function DataManagement({ isOnline }) {
           </div>
 
           {/* Grid */}
-          {galleryLoading ? (
+          {galleryLoading && galleryPage === 1 ? (
             <div style={{ textAlign: 'center', padding: 48, color: '#64748b' }}>
               <Loader2 size={28} style={{ animation: 'spin 0.8s linear infinite' }} />
             </div>
           ) : gallery.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 64, color: '#64748b', background: '#1e293b', borderRadius: 12 }}>
+            <div style={{ textAlign: 'center', padding: 64, color: '#64748b', background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: 12 }}>
               <Image size={32} style={{ marginBottom: 10, opacity: 0.3 }} />
-              <div>No images found for this filter.</div>
+              <div>No images found.</div>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 14 }}>
-              {gallery.map(item => (
-                <ImageCard key={`${item.type}-${item.id}`} item={item}
-                  onDelete={setDeleteTarget} onExpand={setLightboxItem} />
+            <div>
+              {/* Grouped Rendering */}
+              {Object.entries(
+                gallery.reduce((acc, item) => {
+                  let group = 'Profile Pictures (date unknown)';
+                  if (item.uploaded_at) {
+                    const d = new Date(item.uploaded_at);
+                    group = d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+                  }
+                  if (!acc[group]) acc[group] = [];
+                  acc[group].push(item);
+                  return acc;
+                }, {})
+              ).map(([dateLabel, items]) => (
+                <div key={dateLabel} style={{ marginBottom: 24 }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, color: '#0f172a', marginBottom: 12, borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
+                    {dateLabel}
+                  </h3>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 6 }}>
+                    {items.map(item => (
+                      <ImageCard key={`${item.type}-${item.id}`} item={item}
+                        onDelete={setDeleteTarget} onExpand={setLightboxItem} />
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           )}
 
-          {/* Pagination */}
-          {galleryPages > 1 && (
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 20 }}>
-              {Array.from({ length: galleryPages }, (_, i) => i + 1).map(p => (
-                <button key={p} onClick={() => fetchGallery(p)} style={{
-                  padding: '6px 12px', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 13,
-                  background: p === galleryPage ? '#6366f1' : '#1e293b',
-                  color: p === galleryPage ? '#fff' : '#94a3b8',
-                }}>{p}</button>
-              ))}
+          {/* Load More Pagination */}
+          {galleryPage < galleryPages && (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 24 }}>
+              <button
+                onClick={() => fetchGallery(galleryPage + 1, true)}
+                disabled={galleryLoading}
+                style={{
+                  padding: '8px 24px', borderRadius: 8, border: '1px solid #cbd5e1', cursor: 'pointer', fontSize: 14,
+                  background: '#ffffff', color: '#0f172a', display: 'flex', alignItems: 'center', gap: 8,
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
+                }}
+              >
+                {galleryLoading && <Loader2 size={14} style={{ animation: 'spin 0.8s linear infinite' }} />}
+                Load More
+              </button>
             </div>
           )}
 

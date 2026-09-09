@@ -116,6 +116,7 @@ def storage_gallery(request):
     item_type = request.GET.get('type', 'all')   # all | profile_pic | proof_image
     sort      = request.GET.get('sort', 'newest') # newest | oldest | active_first | archived_first
     status_f  = request.GET.get('status', 'all')  # all | active | archived
+    search_q  = request.GET.get('search', '').strip()
     page_num  = int(request.GET.get('page', 1))
     page_size = int(request.GET.get('page_size', 30))
 
@@ -135,6 +136,10 @@ def storage_gallery(request):
         elif status_f == 'archived':
             qs = qs.filter(employee__is_active=False)
 
+        # Search filter
+        if search_q:
+            qs = qs.filter(Q(employee__name__icontains=search_q) | Q(user__username__icontains=search_q))
+
         for p in qs:
             emp = p.employee
             items.append({
@@ -145,7 +150,7 @@ def storage_gallery(request):
                 'public_id':        _resolve_public_id(p.cloudinary_public_id, p.profile_pic),
                 'owner_name':       emp.name if emp else p.user.username,
                 'employee_is_active': emp.is_active if emp else None,
-                'uploaded_at':      None,   # UserProfile has no upload timestamp
+                'uploaded_at':      p.profile_pic_uploaded_at.isoformat() if p.profile_pic_uploaded_at else None,
                 'linked_record_id': p.pk,
             })
 
@@ -164,6 +169,10 @@ def storage_gallery(request):
             qs = qs.filter(employee__is_active=True)
         elif status_f == 'archived':
             qs = qs.filter(employee__is_active=False)
+
+        # Search filter
+        if search_q:
+            qs = qs.filter(employee__name__icontains=search_q)
 
         for r in qs:
             emp = r.employee

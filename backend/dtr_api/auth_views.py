@@ -516,9 +516,11 @@ def update_profile_pic(request):
             secure_url = response.get('secure_url')
             public_id  = response.get('public_id', '')
 
+            from django.utils import timezone
             profile.profile_pic = secure_url
             profile.cloudinary_public_id = public_id
-            profile.save(update_fields=['profile_pic', 'cloudinary_public_id'])
+            profile.profile_pic_uploaded_at = timezone.now()
+            profile.save(update_fields=['profile_pic', 'cloudinary_public_id', 'profile_pic_uploaded_at'])
             from .models import ActivityLog
             ActivityLog.objects.create(user=request.user, action="Updated Profile Picture", description="User updated their profile picture.")
             return Response({'message': 'Profile picture updated successfully.', 'url': secure_url})
