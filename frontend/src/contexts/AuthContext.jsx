@@ -1,23 +1,21 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+﻿import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);       // { id, username, role, employee_id, employee_name, has_usable_password }
-  const [loading, setLoading] = useState(true); // true while checking stored token on mount
+  const [user, setUser] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [loading, setLoading] = useState(true);
 
   const logout = useCallback((reason) => {
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
     setUser(null);
-    if (reason) {
-      // Stash a reason message that the Login page can display
-      sessionStorage.setItem('logout_reason', reason);
-    }
+    setSettings(null);
+    if (reason) sessionStorage.setItem('logout_reason', reason);
   }, []);
 
-  // Silently refresh the access token using the stored refresh token
   const refreshAccessToken = useCallback(async () => {
     const refresh = localStorage.getItem('refresh_token');
     if (!refresh) return null;
@@ -27,10 +25,7 @@ export function AuthProvider({ children }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh }),
       });
-      if (!res.ok) {
-        logout('Your session has expired. Please log in again.');
-        return null;
-      }
+      if (!res.ok) { logout('Your session has expired. Please log in again.'); return null; }
       const data = await res.json();
       localStorage.setItem('access_token', data.access);
       localStorage.setItem('refresh_token', data.refresh);
@@ -41,30 +36,36 @@ export function AuthProvider({ children }) {
     }
   }, [logout]);
 
-  // Fetch /me with the stored access token; refresh once if it's expired
+  const fetchSettings = useCallback(async (tok) => {
+    const token = tok || localStorage.getItem('access_token');
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE}/system-settings/`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) setSettings(await res.json());
+    } catch { /* non-fatal */ }
+  }, []);
+
   const fetchMe = useCallback(async () => {
     let token = localStorage.getItem('access_token');
     if (!token) { setLoading(false); return; }
 
-    const tryFetch = async (tok) => {
-      const res = await fetch(`${API_BASE}/auth/me/`, {
-        headers: { Authorization: `Bearer ${tok}` },
-      });
-      return res;
-    };
+    const tryFetch = async (tok) => fetch(`${API_BASE}/auth/me/`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
 
     try {
       let res = await tryFetch(token);
       if (res.status === 401) {
-        // Token expired — try refreshing once
         token = await refreshAccessToken();
         if (!token) { setLoading(false); return; }
         res = await tryFetch(token);
       }
       if (res.ok) {
         setUser(await res.json());
+        fetchSettings(token);
       } else if (res.status === 429) {
-        // Do not clear tokens or log out on rate limit. Let the next poll retry.
         console.warn('Rate limited on /auth/me/. Preserving session state.');
       } else {
         logout();
@@ -74,11 +75,11 @@ export function AuthProvider({ children }) {
     } finally {
       setLoading(false);
     }
-  }, [refreshAccessToken, logout]);
+  }, [refreshAccessToken, logout, fetchSettings]);
 
   useEffect(() => {
     fetchMe();
-    const interval = setInterval(fetchMe, 60000); // 60 seconds background refresh
+    const interval = setInterval(fetchMe, 60000);
     return () => clearInterval(interval);
   }, [fetchMe]);
 
@@ -94,17 +95,16 @@ export function AuthProvider({ children }) {
     localStorage.setItem('refresh_token', data.refresh);
     sessionStorage.removeItem('logout_reason');
     setUser(data.user);
+    fetchSettings(data.access);
     return data.user;
-  }, []);
+  }, [fetchSettings]);
 
-  // Authenticated fetch wrapper — auto-attaches Bearer token and retries once on 401
   const authFetch = useCallback(async (url, options = {}) => {
     let token = localStorage.getItem('access_token');
     const doFetch = (tok) => fetch(url, {
       ...options,
       headers: { ...(options.headers || {}), Authorization: `Bearer ${tok}` },
     });
-
     let res = await doFetch(token);
     if (res.status === 401) {
       token = await refreshAccessToken();
@@ -114,24 +114,28 @@ export function AuthProvider({ children }) {
     return res;
   }, [refreshAccessToken]);
 
+  // Dynamic capability flags — derived from settings.my_capabilities
+  // Falls back to [] safely while settings are loading
+  const caps = settings?.my_capabilities ?? [];
+
   const value = {
     user,
     loading,
     login,
     logout,
     fetchMe,
+    fetchSettings,
     authFetch,
-    // Role helpers
-    isSuperAdmin: user?.role === 'SuperAdmin',
-    canManageEmployees: ['SuperAdmin', 'President', 'Vice President'].includes(user?.role),
-    canDeleteEmployees: user?.role === 'SuperAdmin',
-    canCreateDTR: ['SuperAdmin', 'President', 'Vice President', 'Secretary'].includes(user?.role),
-    canEditFunds: ['SuperAdmin', 'President', 'Vice President', 'Treasurer', 'Auditor'].includes(user?.role),
-    canManageUsers: user?.role === 'SuperAdmin',
-    // President can view user list, create users, set passwords, change roles — but NOT deactivate
-    canViewUsers: ['SuperAdmin', 'President'].includes(user?.role),
-    canScanAttendance: !!user?.role && user?.role !== 'Member',
-    canManageStorage: user?.role === 'SuperAdmin',
+    settings,
+    isSuperAdmin:       caps.includes('can_access_system_settings'),
+    canManageEmployees: caps.includes('can_manage_employees'),
+    canDeleteEmployees: caps.includes('can_access_system_settings'),
+    canCreateDTR:       caps.includes('can_create_dtr'),
+    canEditFunds:       caps.includes('can_manage_employees'),
+    canManageUsers:     caps.includes('can_access_system_settings'),
+    canViewUsers:       caps.includes('can_view_users'),
+    canScanAttendance:  caps.includes('can_scan_attendance'),
+    canManageStorage:   caps.includes('can_manage_storage'),
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

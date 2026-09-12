@@ -1,16 +1,20 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getAllBatches, updateBatch, seedBatches } from '../db';
-import DTRStrip from '../components/DTRStrip';
+import { useAuth } from '../contexts/AuthContext';
+import DTRPagePreview from '../components/DTRPagePreview';
 import { exportToDocx } from '../utils/exportDocx';
+import { exportToPdfDirect } from '../utils/exportPdf';
 import { fetchBatches, updateServerBatch } from '../hooks/useSync';
 import { FileText, Download, Save, Info, Printer, Loader2 } from 'lucide-react';
 
 export default function Review({ isOnline }) {
+  const { settings } = useAuth();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState('');
   const [batch, setBatch] = useState(null);
   const [exporting, setExporting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const { data: batches = [] } = useQuery({
     queryKey: ['batches', { isOnline }],
@@ -24,7 +28,7 @@ export default function Review({ isOnline }) {
         fetchBatches()
           .then(list => seedBatches(list))
           .then(() => queryClient.invalidateQueries({ queryKey: ['batches'] }))
-          .catch(() => {});
+          .catch(() => { });
       }
 
       return sorted;
@@ -72,12 +76,24 @@ export default function Review({ isOnline }) {
     if (!batch) return;
     setExporting(true);
     try {
-      await exportToDocx(batch);
+      await exportToDocx(batch, settings);
     } catch (e) {
-      console.error(e);
       alert('Export failed: ' + e.message);
+    } finally {
+      setExporting(false);
     }
-    setExporting(false);
+  }
+
+  async function doExportPdf(singleIndex = null) {
+    if (!batch) return;
+    setExportingPdf(true);
+    try {
+      await exportToPdfDirect(batch, singleIndex);
+    } catch (e) {
+      alert('PDF Export failed: ' + e.message);
+    } finally {
+      setExportingPdf(false);
+    }
   }
 
   return (
@@ -98,6 +114,9 @@ export default function Review({ isOnline }) {
 
         {batch && (
           <div className="btn-row">
+            {/* <button className="btn btn-secondary" onClick={() => doExportPdf()} disabled={exportingPdf} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {exportingPdf ? <><Loader2 size={16} className="login-spinner" /> Generating PDF…</> : <><Download size={16} /> Export to PDF</>}
+            </button> */}
             <button className="btn btn-success" onClick={doExport} disabled={exporting} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {exporting ? <><Loader2 size={16} className="login-spinner" /> Generating .docx…</> : <><Download size={16} /> Export to Word (.docx)</>}
             </button>
@@ -122,16 +141,16 @@ export default function Review({ isOnline }) {
                 {empData.emp.name}
                 <span className={`badge badge-${empData.emp.duty.toLowerCase()}`} style={{ marginLeft: 8 }}>{empData.emp.duty}</span>
               </div>
-              <div className="dtr-page-preview">
-                {/* THREE strips side by side */}
-                <DTRStrip empData={empData} batch={batch} editable onChange={d => handleEmpChange(ei, d)} />
-                <DTRStrip empData={empData} batch={batch} editable onChange={d => handleEmpChange(ei, d)} />
-                <DTRStrip empData={empData} batch={batch} editable onChange={d => handleEmpChange(ei, d)} />
+              <div className="dtr-print-area">
+                <DTRPagePreview empData={empData} batch={batch} editable onChange={d => handleEmpChange(ei, d)} settings={settings} />
               </div>
             </div>
           ))}
 
           <div className="btn-row">
+            <button className="btn btn-secondary" onClick={() => doExportPdf()} disabled={exportingPdf} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {exportingPdf ? <><Loader2 size={16} className="login-spinner" /> Generating PDF…</> : <><Download size={16} /> Export All to PDF</>}
+            </button>
             <button className="btn btn-success" onClick={doExport} disabled={exporting} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {exporting ? <><Loader2 size={16} className="login-spinner" /> Generating .docx…</> : <><Download size={16} /> Export All to Word (.docx)</>}
             </button>

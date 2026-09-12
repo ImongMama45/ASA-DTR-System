@@ -9,8 +9,10 @@ import {
 import { fetchEmployees, fetchBatches, createServerBatch, fetchEmployeeAttendance, fetchDTREndpoint, setDTREndpoint, fetchEmployeeAttendanceRange } from '../hooks/useSync';
 import { AlertTriangle, Users, CalendarDays, CheckCircle2, Check, X, Calendar, Loader2, Zap, Gift, Flag, ChevronDown, ChevronUp, Info, Edit, Trash2, Globe } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
+import { useAuth } from '../contexts/AuthContext';
 
 export default function Generator({ onDone, isOnline }) {
+  const { settings } = useAuth();
   const [step, setStep] = useState(1);
 
   // Reuse the shared employees cache — instant if Employees tab was visited first.
@@ -136,7 +138,7 @@ export default function Generator({ onDone, isOnline }) {
     const dates = getDatesInCutoff(config.year, config.month, config.cutoff);
     const ws = getWeeks(dates);
     setWeeks(ws);
-    setWeekHours(ws.map(() => 8));
+    setWeekHours(ws.map(() => settings?.default_daily_target_hours ?? 8));
     const att = {};
     employees.forEach((e, ei) => {
       att[ei] = {};
@@ -1009,6 +1011,20 @@ export default function Generator({ onDone, isOnline }) {
                             }
                           }
 
+                          const minMins = (settings?.generator_fix_hours_min ?? 4) * 60;
+                          const maxMins = (settings?.generator_fix_hours_max ?? 4) * 60;
+                          if (curDuration < minMins) {
+                            const add = minMins - curDuration;
+                            if (emp.duty === 'AM' && amOut) amOut.total += add;
+                            else if (emp.duty === 'PM' && pmOut) pmOut.total += add;
+                            curDuration += add;
+                          } else if (curDuration > maxMins) {
+                            const sub = curDuration - maxMins;
+                            if (emp.duty === 'AM' && amOut) amOut.total -= sub;
+                            else if (emp.duty === 'PM' && pmOut) pmOut.total -= sub;
+                            curDuration -= sub;
+                          }
+
                           newDTRs[cleanupEmpIdx].rows[rIdx].arrival = fmt(amIn?.total);
                           newDTRs[cleanupEmpIdx].rows[rIdx].departure = fmt(amOut?.total);
                           newDTRs[cleanupEmpIdx].rows[rIdx].pmArrival = fmt(pmIn?.total);
@@ -1314,6 +1330,20 @@ export default function Generator({ onDone, isOnline }) {
                     curAmIn = null;
                     curAmOut = null;
                   }
+                }
+
+                const minMins = (settings?.generator_fix_hours_min ?? 4) * 60;
+                const maxMins = (settings?.generator_fix_hours_max ?? 4) * 60;
+                if (curDuration < minMins) {
+                  const add = minMins - curDuration;
+                  if (emp.duty === 'AM' && curAmOut) curAmOut.total += add;
+                  else if (emp.duty === 'PM' && curPmOut) curPmOut.total += add;
+                  curDuration += add;
+                } else if (curDuration > maxMins) {
+                  const sub = curDuration - maxMins;
+                  if (emp.duty === 'AM' && curAmOut) curAmOut.total -= sub;
+                  else if (emp.duty === 'PM' && curPmOut) curPmOut.total -= sub;
+                  curDuration -= sub;
                 }
 
                 // Apply updates

@@ -73,26 +73,31 @@ async function fetchImageBuffer(url) {
 }
 
 // ─── Main Export Function ────────────────────────────────────────────────────
-export async function exportAttendanceDocx(employees, formData) {
+export async function exportAttendanceDocx(employees, formData, settings) {
   const { meetingName, date, time, room } = formData;
 
   // 1. Group active employees by Office
-  const activeEmps = employees.filter(e => e.is_active !== false && e.office);
+  const activeEmps = employees.filter(e => e.is_active !== false);
   activeEmps.sort((a, b) => {
-    const off = a.office.localeCompare(b.office);
+    const offA = a.office || 'Unassigned';
+    const offB = b.office || 'Unassigned';
+    const off = offA.localeCompare(offB);
     if (off !== 0) return off;
     return a.name.localeCompare(b.name);
   });
 
   const officesMap = {};
   activeEmps.forEach(emp => {
-    if (!officesMap[emp.office]) officesMap[emp.office] = [];
-    officesMap[emp.office].push(emp);
+    const officeKey = emp.office || 'Unassigned';
+    if (!officesMap[officeKey]) officesMap[officeKey] = [];
+    officesMap[officeKey].push(emp);
   });
 
   // 2. Fetch logos (soft fail if missing)
-  const leftLogoBuf = await fetchImageBuffer('/dalubhasaan-logo.png');
-  const rightLogoBuf = await fetchImageBuffer('/asa-logo.png');
+  const leftUrl = settings?.logo_left_url || '/dalubhasaan-logo.png';
+  const rightUrl = settings?.logo_right_url || '/asa-logo.png';
+  const leftLogoBuf = await fetchImageBuffer(leftUrl);
+  const rightLogoBuf = await fetchImageBuffer(rightUrl);
 
   const headerRuns = [];
   if (leftLogoBuf) {

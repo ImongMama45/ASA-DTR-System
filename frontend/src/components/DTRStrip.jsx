@@ -9,14 +9,19 @@ import { MONTH_NAMES, daysInMonth } from '../utils/dateUtils';
  *  batch     { month, year, cutoff }
  *  editable  boolean — renders <input> cells when true
  *  onChange  (newEmpData) => void — called when an editable cell changes
+ *  settings  object from AuthContext — supplies verifier_name / verifier_position
  */
-export default function DTRStrip({ empData, batch, editable = false, onChange }) {
+export default function DTRStrip({ empData, batch, editable = false, onChange, settings }) {
   const { month, year, cutoff } = batch;
   const monthLabel = `${MONTH_NAMES[month - 1]} ${cutoff === 1 ? '1-15' : '16-31'}, ${year}`;
-  const start  = cutoff === 1 ? 1 : 16;
-  const endDay = cutoff === 1 ? 15 : daysInMonth(year, month);
+  const monthDays = daysInMonth(year, month);
+  const cutoffStart = cutoff === 1 ? 1 : 16;
+  const cutoffEnd = cutoff === 1 ? 15 : monthDays;
 
-  const DAY_NAMES = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
+  const verifierName = settings?.verifier_name || 'ALYSSA MARIE L. MIJARES';
+  const verifierPosition = settings?.verifier_position || 'Acting College Administrator';
+
+  const DAY_NAMES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
   function updateCell(day, field, value) {
     if (!onChange) return;
@@ -26,45 +31,53 @@ export default function DTRStrip({ empData, batch, editable = false, onChange })
     });
   }
 
-  // Build all day rows
+  // Build all 31 day rows to match the official Form 48 template exactly
   const rows = [];
-  for (let day = start; day <= endDay; day++) {
-    const row   = empData.rows.find(r => r.day === day) || { day, status: 'present' };
-    const wknd  = row.status === 'weekend';
-    const isSat = new Date(year, month - 1, day).getDay() === 6;
+  for (let day = 1; day <= 31; day++) {
+    const inMonth = day <= monthDays;
+    const inCutoff = day >= cutoffStart && day <= cutoffEnd;
+    const row = empData.rows.find(r => r.day === day) || { day, status: 'present' };
+    const wknd = row.status === 'weekend';
+    const isSat = inMonth && new Date(year, month - 1, day).getDay() === 6;
 
     const timeCell = (field, val) => (
       <td key={field}>
-        {editable && !wknd ? (
+        {editable && !wknd && inCutoff ? (
           <input
             value={val || ''}
             onChange={e => updateCell(day, field, e.target.value)}
             style={{
               width: '100%', border: 'none', background: 'transparent',
-              textAlign: 'center', fontSize: '6.5px', padding: '0 1px',
+              textAlign: 'center', fontSize: '10.6px', padding: '0',
               fontFamily: 'Arial, sans-serif',
             }}
           />
         ) : (
-          val || ''
+          (inCutoff && val) || ''
         )}
       </td>
     );
 
     rows.push(
       <tr key={day}>
-        <td className="dn">{day}</td>
-        {wknd ? (
+        <td className="dn">{inMonth ? day : ''}</td>
+        {(!inCutoff || !inMonth) ? (
           <>
-            <td className="wknd" colSpan={2}>{isSat ? 'SAT' : 'SUN'}</td>
+            <td></td><td></td><td></td><td></td><td></td><td></td>
+          </>
+        ) : wknd ? (
+          <>
+            {/* Weekend labels duplicated into two cells — matching exactly the official form */}
+            <td className="wknd" style={{ fontStyle: 'italic' }}>{isSat ? 'SAT' : 'SUN'}</td>
+            <td className="wknd" style={{ fontStyle: 'italic' }}>{isSat ? 'SAT' : 'SUN'}</td>
             <td></td><td></td><td></td><td></td>
           </>
         ) : (
           <>
-            {timeCell('arrival',    row.arrival    || '')}
-            {timeCell('departure',  row.departure  || '')}
-            {timeCell('pmArrival',  row.pmArrival  || '')}
-            {timeCell('pmDeparture',row.pmDeparture|| '')}
+            {timeCell('arrival', row.arrival || '')}
+            {timeCell('departure', row.departure || '')}
+            {timeCell('pmArrival', row.pmArrival || '')}
+            {timeCell('pmDeparture', row.pmDeparture || '')}
             <td></td>
             <td></td>
           </>
@@ -93,7 +106,7 @@ export default function DTRStrip({ empData, batch, editable = false, onChange })
 
       {/* ── Official hours ────────────────────── */}
       <div className="dtr-hours-row">
-        <span className="dtr-hours-lbl">Official hours for<br/>arrival and departure</span>
+        <span className="dtr-hours-lbl">Official hours for<br />arrival and departure</span>
         <div className="dtr-hours-fields">
           <div className="dtr-hours-field">
             <span>Regular days</span><span className="uline">&nbsp;</span>
@@ -125,15 +138,15 @@ export default function DTRStrip({ empData, batch, editable = false, onChange })
         <tbody>{rows}</tbody>
         <tfoot>
           <tr>
-            <td colSpan={1} className="total-label">Total</td>
+            <td colSpan={5} className="total-label">Total</td>
             <td></td>
             <td></td>
           </tr>
         </tfoot>
       </table>
 
-      {/* ── Certification ─────────────────────── */}
-      <div className="dtr-cert">
+      {/* ── Certification — italic, matching DOCX ─────────────────────────── */}
+      <div className="dtr-cert" style={{ fontStyle: 'italic' }}>
         I certify on my honor that the above is a true and correct report
         of the hours of work performed, record of which was made daily
         at the time of arrival and departure from office.
@@ -148,9 +161,12 @@ export default function DTRStrip({ empData, batch, editable = false, onChange })
       </div>
 
       {/* ── Administrator ─────────────────────── */}
-      <div className="dtr-verifier">ALYSSA MARIE L. MIJARES</div>
-      <div className="dtr-verifier-sub">Acting College Administrator</div>
+      <div className="dtr-verifier">{verifierName}</div>
+      <div className="dtr-verifier-sub">{verifierPosition}</div>
 
     </div>
   );
 }
+
+
+

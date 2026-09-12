@@ -232,10 +232,12 @@ function buildTimeTable(empData, batch) {
   });
 }
 
-// ─── Build one full strip ────────────────────────────────────────────────────
-function buildStrip(empData, batch) {
+// ─── Build one full strip ────────────────────────────────────────────
+function buildStrip(empData, batch, settings) {
   const { month, year, cutoff } = batch;
   const monthLabel = `${MONTH_NAMES[month - 1]} ${cutoff === 1 ? '1-15' : '16-31'}, ${year}`;
+  const verifierName     = settings?.verifier_name     || 'ALYSSA MARIE L. MIJARES';
+  const verifierPosition = settings?.verifier_position || 'Acting College Administrator';
 
   const nameTable = new Table({
     width: { size: STRIP_W, type: WidthType.DXA },
@@ -352,7 +354,7 @@ function buildStrip(empData, batch) {
         height: { value: 400, rule: 'exact' },
         children: [
           mkCell(
-             cP([tx('ALYSSA MARIE L. MIJARES', { bold: true, size: 18 })])
+             cP([tx(verifierName, { bold: true, size: 18 })])
             , 
             {
             borders: BORDER_BOT,
@@ -365,7 +367,7 @@ function buildStrip(empData, batch) {
       new TableRow({
         children: [
           mkCell(
-              cP([tx('Acting College Administrator', { italic: true, size: 16 })]),
+              cP([tx(verifierPosition, { italic: true, size: 16 })]),
             {
               borders: BORDER_NONE,
               width:   STRIP_W,
@@ -399,11 +401,11 @@ function buildStrip(empData, batch) {
 }
 
 // ─── Public export function ──────────────────────────────────────────────────
-export async function exportToDocx(batch) {
+export async function exportToDocx(batch, settings) {
   const sections = batch.employees.map((empData) => {
-    const strip1 = buildStrip(empData, batch);
-    const strip2 = buildStrip(empData, batch);
-    const strip3 = buildStrip(empData, batch);
+    const strip1 = buildStrip(empData, batch, settings);
+    const strip2 = buildStrip(empData, batch, settings);
+    const strip3 = buildStrip(empData, batch, settings);
 
     const colBreak = new Paragraph({
       children: [new TextRun({ break: 'column' })],

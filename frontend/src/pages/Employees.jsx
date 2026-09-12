@@ -32,15 +32,6 @@ const ROLE_COLORS = {
   Member: { bg: '#f1f5f9', color: '#475569' },
 };
 const ALL_ROLES = ['Member', 'Secretary', 'Treasurer', 'Auditor', 'PIO', 'Vice President', 'President', 'SuperAdmin'];
-const OFFICES = [
-  '', 'Finance', 'Registrar', 'Property', 'Clinic',
-  'Admission & Guidance', 'HR', 'BSSW Department', 'ICES',
-  'BSE Department', 'BSPA Department', 'BTVTED & ABELS Department',
-  'BSA & BSAIS Department', 'GAD', 'Supplies', 'LMSTC & DHRS',
-  'Library', 'OSAS', 'Admin', 'PE Department', 'BSIT Department',
-  'Alumni'
-];
-
 function getAuthHeaders() {
   const token = localStorage.getItem('access_token');
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -108,7 +99,7 @@ function downloadFile(content, filename, mime) {
 // ── main component ────────────────────────────────────────────────────────────
 
 export default function Employees({ isOnline }) {
-  const { canManageEmployees, isSuperAdmin, authFetch } = useAuth();
+  const { canManageEmployees, isSuperAdmin, authFetch, settings } = useAuth();
   const queryClient = useQueryClient();
 
   const { data: employees = [], isLoading } = useQuery({
@@ -144,7 +135,7 @@ export default function Employees({ isOnline }) {
   const [officersOnly, setOfficersOnly] = useState(false);
   const [sortOrder, setSortOrder] = useState('a-z');
 
-  const [form, setForm] = useState({ id: null, name: '', duty: 'AM', office: '', start: '' });
+  const [form, setForm] = useState({ id: null, firstName: '', lastName: '', duty: 'AM', office: '', start: '' });
   const [replacedEmployeeId, setReplacedEmployeeId] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
   const [showImportForm, setShowImportForm] = useState(false);
@@ -225,14 +216,14 @@ export default function Employees({ isOnline }) {
   function setUField(k, v) { setUserForm(f => ({ ...f, [k]: v })); }
 
   async function save() {
-    if (!form.name.trim()) { setMsg({ type: 'danger', text: 'Please enter a name.' }); return; }
+    if (!form.firstName?.trim() || !form.lastName?.trim()) { setMsg({ type: 'danger', text: 'Please enter both First and Last name.' }); return; }
     if (createUser) {
       if (!userForm.username.trim()) { setMsg({ type: 'danger', text: 'Username is required.' }); return; }
       if (userForm.password.length < 8) { setMsg({ type: 'danger', text: 'Password must be at least 8 characters.' }); return; }
     }
     setSaving(true);
     const data = {
-      name: form.name.trim().toUpperCase(),
+      name: `${form.firstName?.trim()} ${form.lastName?.trim()}`.trim().toUpperCase(),
       duty: form.duty,
       office: form.office,
       start: form.start,
@@ -337,7 +328,10 @@ export default function Employees({ isOnline }) {
   }
 
   function edit(emp) {
-    setForm({ id: emp.id, name: emp.name, duty: emp.duty, office: emp.office || '', start: emp.start || '' });
+    const parts = (emp.name || '').trim().split(' ');
+    const lastName = parts.length > 1 ? parts.pop() : '';
+    const firstName = parts.join(' ') || emp.name;
+    setForm({ id: emp.id, firstName, lastName, duty: emp.duty, office: emp.office || '', start: emp.start || '' });
     setCreateUser(false);
     setUserForm({ username: `sa_${emp.name.split(',')[0].toLowerCase().replace(/\s+/g, '')}`, password: '', role: 'Member' });
     setShowAddForm(true);
@@ -345,7 +339,7 @@ export default function Employees({ isOnline }) {
   }
 
   function clearForm() {
-    setForm({ id: null, name: '', duty: 'AM', office: '', start: '' });
+    setForm({ id: null, firstName: '', lastName: '', duty: 'AM', office: '', start: '' });
     setReplacedEmployeeId('');
     setUserForm({ username: '', password: '', role: 'Member' });
     setCreateUser(false);
@@ -416,7 +410,7 @@ export default function Employees({ isOnline }) {
       room: attForm.room,
       date: formattedDate,
       time: formattedTime
-    });
+    }, settings);
 
     setShowAttModal(false);
   }
@@ -505,9 +499,18 @@ export default function Employees({ isOnline }) {
             <>
               <div className="form-grid">
                 <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                  <label className="form-label">Full Name (ALL CAPS)</label>
-                  <input className="form-input" placeholder="e.g. JUAN DELA CRUZ"
-                    value={form.name} onChange={e => setField('name', e.target.value.toUpperCase())} />
+                  <div style={{ display: 'flex', gap: 16 }}>
+                    <div style={{ flex: 1 }}>
+                      <label className="form-label">First Name (ALL CAPS)</label>
+                      <input className="form-input" placeholder="e.g. JUAN"
+                        value={form.firstName} onChange={e => setField('firstName', e.target.value.toUpperCase())} />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label className="form-label">Last Name (ALL CAPS)</label>
+                      <input className="form-input" placeholder="e.g. DELA CRUZ"
+                        value={form.lastName} onChange={e => setField('lastName', e.target.value.toUpperCase())} />
+                    </div>
+                  </div>
                 </div>
                 <div className="form-group">
                   <label className="form-label">Duty Type</label>
@@ -519,7 +522,7 @@ export default function Employees({ isOnline }) {
                 <div className="form-group">
                   <label className="form-label">Office (Optional)</label>
                   <select className="form-select" value={form.office} onChange={e => setField('office', e.target.value)}>
-                    {OFFICES.map(o => <option key={o} value={o}>{o || '-- None --'}</option>)}
+                      {(settings?.offices || []).map(o => <option key={o} value={o}>{o || '-- None --'}</option>)}
                   </select>
                 </div>
                 <div className="form-group">
@@ -1028,9 +1031,13 @@ export default function Employees({ isOnline }) {
               </ul>
             </div>
             <p style={{ fontSize: '0.875rem', color: '#64748b', marginBottom: 24 }}>
-              Please edit their profiles to add an office first.
+              Please edit their profiles to add an office, or you may choose to generate it anyway (unassigned employees will be grouped as 'Unassigned').
             </p>
             <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
+              <button className="btn btn-secondary" onClick={() => {
+                setMissingOfficesList(null);
+                setShowAttModal(true);
+              }}>Create anyway</button>
               <button className="btn btn-primary" onClick={() => setMissingOfficesList(null)}>OK, I will fix them</button>
             </div>
           </div>

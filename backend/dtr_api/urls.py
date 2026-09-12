@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from . import views
 from . import auth_views
 from . import storage_views
+from . import system_settings_views
 
 router = DefaultRouter()
 router.register(r'employees', views.EmployeeViewSet, basename='employee')
@@ -68,4 +69,8 @@ urlpatterns = [
     path('storage/orphans/',      storage_views.storage_orphans,       name='storage-orphans'),
     path('storage/orphans/delete/', storage_views.storage_orphans_delete, name='storage-orphans-delete'),
     path('storage/audit-log/',    storage_views.storage_audit_log,     name='storage-audit-log'),
+    # ── System Settings (System Admin only) ─────────────────────────────────────
+    path('system-settings/',      system_settings_views.system_settings_view,    name='system-settings'),
+    path('system-settings/logo/', system_settings_views.system_settings_logo_upload, name='system-settings-logo'),
+    path('system-settings/logo/delete/', system_settings_views.system_settings_logo_delete, name='system-settings-logo-delete'),
 ]

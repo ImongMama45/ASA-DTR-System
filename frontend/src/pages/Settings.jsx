@@ -333,7 +333,6 @@ export default function UserSettings() {
         </div>
       )}
 
-      <h1 style={{ fontSize: 24, fontWeight: 700, color: '#0f172a', marginBottom: 20 }}>User Settings</h1>
 
       {/* Top Banner */}
       <div className="settings-banner" style={{ marginBottom: 40 }}>
@@ -387,11 +386,11 @@ export default function UserSettings() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24, marginBottom: 24 }}>
                 <div>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>First Name</label>
-                  <input type="text" style={inputStyle} value={editFirstName} onChange={e => setEditFirstName(e.target.value)} required />
+                  <input type="text" style={inputStyle} value={editFirstName} onChange={e => setEditFirstName(e.target.value.toUpperCase())} required />
                 </div>
                 <div>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>Last Name</label>
-                  <input type="text" style={inputStyle} value={editLastName} onChange={e => setEditLastName(e.target.value)} required />
+                  <input type="text" style={inputStyle} value={editLastName} onChange={e => setEditLastName(e.target.value.toUpperCase())} required />
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 24, marginBottom: 24 }}>
@@ -485,7 +484,7 @@ export default function UserSettings() {
             <h3 style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 16 }}>Change Password</h3>
             <button
               style={{
-                width: '100%', background: '#1e293b', color: '#fff', border: 'none',
+                width: '100%', background: 'var(--navy)', color: '#fff', border: 'none',
                 borderRadius: 6, padding: '10px 16px', fontSize: 13, fontWeight: 600,
                 display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, cursor: 'pointer'
               }}
@@ -523,7 +522,7 @@ export default function UserSettings() {
                 </div>
 
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingPwd} style={{ background: '#1e293b', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontWeight: 600 }}>Save</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingPwd} style={{ background: 'var(--navy)', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontWeight: 600 }}>Save</button>
                   <button type="button" className="btn btn-outline btn-sm" onClick={() => { setActiveTab('profile'); setPwdStatus({ type: '', msg: '' }); }} style={{ background: 'transparent', color: '#64748b', border: '1px solid #cbd5e1', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontWeight: 600 }}>Cancel</button>
                 </div>
               </form>

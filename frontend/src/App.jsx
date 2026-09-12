@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import Login from './pages/Login';
@@ -12,6 +13,7 @@ import Review from './pages/Review';
 import FundTracker from './pages/FundTracker';
 import UserManagement from './pages/UserManagement';
 import UserSettings from './pages/Settings';
+import SystemSettings from './pages/SystemSettings';
 import LiveAttendance from './pages/LiveAttendance';
 import DataManagement from './pages/DataManagement';
 import CameraModal from './components/CameraModal';
@@ -35,7 +37,7 @@ const PAGE_LABELS = {
 
 // ─── Inner app — only rendered when authenticated ─────────────────────────────
 function AuthenticatedApp() {
-  const { user, logout, isSuperAdmin, canManageEmployees, canCreateDTR, canScanAttendance, canViewUsers, canManageStorage } = useAuth();
+  const { user, logout, isSuperAdmin, canManageEmployees, canCreateDTR, canScanAttendance, canViewUsers, canManageStorage, settings } = useAuth();
   const { isOnline, isSyncing } = useSync();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -78,6 +80,9 @@ function AuthenticatedApp() {
         { id: 'review', label: 'Review & Export', icon: <Printer size={18} /> }]
       : []),
     { id: 'settings', label: 'User Settings', icon: <UserCircle size={18} /> },
+    ...(isSuperAdmin
+      ? [{ id: 'system-settings', label: 'System Settings', icon: <SettingsIcon size={18} /> }]
+      : []),
 
     { type: 'header', label: 'DATA' },
     ...(canManageStorage
@@ -90,14 +95,42 @@ function AuthenticatedApp() {
     setSidebarOpen(false);
   }
 
+  useEffect(() => {
+    const handleNavigateTo = (e) => navigate(e.detail);
+    window.addEventListener('navigate-to', handleNavigateTo);
+    return () => window.removeEventListener('navigate-to', handleNavigateTo);
+  }, []);
+
   function SidebarContent({ mobile }) {
     const [hoverDashboard, setHoverDashboard] = useState(false);
+    const [popupTop, setPopupTop] = useState(0);
+    const [imgError, setImgError] = useState(false);
+    const hoverTimeout = useRef(null);
+
+    const handleMouseEnter = (e) => {
+      if (mobile) return;
+      if (hoverTimeout.current) clearTimeout(hoverTimeout.current);
+      if (e && e.currentTarget) setPopupTop(e.currentTarget.getBoundingClientRect().top);
+      setHoverDashboard(true);
+    };
+
+    const handleMouseLeave = () => {
+      if (mobile) return;
+      hoverTimeout.current = setTimeout(() => {
+        setHoverDashboard(false);
+      }, 200);
+    };
+
     return (
       <aside className={`sidebar ${mobile ? 'sidebar-mobile' : 'sidebar-desktop'}`}>
         {/* Brand */}
         <div className="sidebar-brand">
           <div className="sidebar-brand-icon">
-            <GraduationCap size={22} color="#fff" />
+            {settings?.logo_left_url ? (
+              <img src={settings.logo_left_url} alt="Logo" style={{ width: 24, height: 24, objectFit: 'contain', borderRadius: 4 }} />
+            ) : (
+              <GraduationCap size={22} color="#fff" />
+            )}
           </div>
           <div className="sidebar-brand-text">
             <div className="sidebar-brand-title">ASA System</div>
@@ -125,8 +158,8 @@ function AuthenticatedApp() {
               return (
                 <div
                   key={n.id}
-                  onMouseEnter={() => !mobile && setHoverDashboard(true)}
-                  onMouseLeave={() => !mobile && setHoverDashboard(false)}
+                  onMouseEnter={handleMouseEnter}
+                  onMouseLeave={handleMouseLeave}
                   style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}
                 >
                   <button
@@ -149,39 +182,41 @@ function AuthenticatedApp() {
                   </button>
 
                   {/* Desktop Pop-out */}
-                  {!mobile && hoverDashboard && (
-                    <div style={{
-                      position: 'absolute',
-                      left: '100%',
-                      top: -6, // offset slightly to align better visually with padding
-                      paddingLeft: 4,
-                      paddingTop: 6,
-                      paddingBottom: 6,
-                      zIndex: 999
-                    }}>
+                  {!mobile && hoverDashboard && createPortal(
+                    <div
+                      onMouseEnter={() => handleMouseEnter()}
+                      onMouseLeave={handleMouseLeave}
+                      style={{
+                        position: 'fixed',
+                        left: 240,
+                        top: popupTop - 6,
+                        paddingLeft: 4,
+                        paddingTop: 6,
+                        paddingBottom: 6,
+                        zIndex: 9999
+                      }}>
                       <div style={{
                         background: '#1e293b',
                         border: '1px solid #334155',
                         borderRadius: 8,
-                        boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.3), 0 4px 6px -2px rgba(0, 0, 0, 0.15)',
-                        padding: 6,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 2,
-                        minWidth: 160
+                        boxShadow: '0 4px 20px rgba(0,0,0,0.25)',
+                        width: 180,
+                        overflow: 'hidden',
+                        padding: 6
                       }}>
                         {n.subItems.map(sub => (
                           <button
                             key={sub.id}
                             className={`sidebar-nav-item ${page === sub.id ? 'active' : ''}`}
-                            style={{ minHeight: 'auto', padding: '8px 12px', fontSize: '0.85rem', width: '100%', margin: 0 }}
-                            onClick={() => navigate(sub.id)}
+                            onClick={() => { setHoverDashboard(false); navigate(sub.id); }}
+                            style={{ padding: '8px 12px', fontSize: 13, height: 'auto', marginBottom: 2 }}
                           >
-                            <span className="sidebar-nav-label" style={{ fontWeight: page === sub.id ? 600 : 400 }}>{sub.label}</span>
+                            {sub.label}
                           </button>
                         ))}
                       </div>
-                    </div>
+                    </div>,
+                    document.body
                   )}
 
                   {/* Mobile Accordion */}
@@ -226,10 +261,12 @@ function AuthenticatedApp() {
         {/* User card at bottom */}
         <div className="sidebar-user">
           <div className="sidebar-user-avatar">
-            {user?.profile_pic
-              ? <img src={user.profile_pic} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '50%' }} />
-              : (user?.employee_name || user?.username || '?')[0].toUpperCase()
-            }
+            <div style={{ width: 32, height: 32, borderRadius: '50%', background: 'rgba(255, 255, 255, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {user?.profile_pic && !imgError
+                ? <img src={user.profile_pic} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '50%' }} onError={() => setImgError(true)} />
+                : <UserCircle size={20} color="rgba(255,255,255,0.7)" />
+              }
+            </div>
           </div>
           <div className="sidebar-user-info">
             <div className="sidebar-user-name">{user?.employee_name || user?.username}</div>
@@ -297,6 +334,7 @@ function AuthenticatedApp() {
           {page === 'review' && canCreateDTR && <Review isOnline={isOnline} />}
           {page === 'funds' && <FundTracker isOnline={isOnline} />}
           {page === 'settings' && <UserSettings />}
+          {page === 'system-settings' && isSuperAdmin && <SystemSettings />}
           {page === 'users' && canViewUsers && <UserManagement isOnline={isOnline} />}
           {page === 'live-attendance' && <LiveAttendance />}
           {page === 'data-management' && canManageStorage && <DataManagement isOnline={isOnline} />}

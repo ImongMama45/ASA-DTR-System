@@ -18,10 +18,10 @@ const ROLE_COLORS = {
   PIO: { bg: '#f0fdf4', color: '#15803d', border: '#bbf7d0' },
   Member: { bg: '#f1f5f9', color: '#475569', border: '#e2e8f0' },
 };
-const ALL_ROLES = ['Member', 'Secretary', 'Treasurer', 'Auditor', 'PIO', 'Vice President', 'President', 'SuperAdmin'];
+
 
 export default function UserManagement({ isOnline }) {
-  const { authFetch, user: currentUser, isSuperAdmin } = useAuth();
+  const { authFetch, user: currentUser, isSuperAdmin, settings } = useAuth();
   const [users, setUsers] = useState([]);
   const [employees, setEmployees] = useState([]); // all employees from IndexedDB
   const [loading, setLoading] = useState(true);
@@ -359,7 +359,7 @@ export default function UserManagement({ isOnline }) {
                 <label className="form-label">Role</label>
                 <select className="form-select" value={createForm.role}
                   onChange={e => setCreateForm(f => ({ ...f, role: e.target.value }))}>
-                  {ALL_ROLES.filter(r => isSuperAdmin || r !== 'SuperAdmin').map(r => <option key={r} value={r}>{r}</option>)}
+                  {(settings?.available_roles || []).map(r => <option key={r.name} value={r.name}>{r.name}{r.is_protected ? ' (Protected)' : ''}</option>)}
                 </select>
               </div>
             </div>
@@ -456,7 +456,7 @@ export default function UserManagement({ isOnline }) {
             <div className="form-group">
               <label className="form-label">New Role</label>
               <select className="form-select" value={newRole} onChange={e => setNewRole(e.target.value)}>
-                {ALL_ROLES.filter(r => isSuperAdmin || r !== 'SuperAdmin').map(r => <option key={r} value={r}>{r}</option>)}
+                {(settings?.available_roles || []).map(r => <option key={r.name} value={r.name}>{r.name}{r.is_protected ? ' (Protected)' : ''}</option>)}
               </select>
             </div>
             <div className="btn-row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>

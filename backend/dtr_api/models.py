@@ -7,32 +7,9 @@ import json
 
 class Employee(models.Model):
     DUTY_CHOICES = [('AM', 'AM Duty'), ('PM', 'PM Duty')]
-    OFFICE_CHOICES = [
-        ('Finance', 'Finance'),
-        ('Registrar', 'Registrar'),
-        ('Property', 'Property'),
-        ('Clinic', 'Clinic'),
-        ('Admission & Guidance', 'Admission & Guidance'),
-        ('HR', 'HR'),
-        ('BSSW Department', 'BSSW Department'),
-        ('ICES', 'ICES'),
-        ('BSE Department', 'BSE Department'),
-        ('BSPA Department', 'BSPA Department'),
-        ('BTVTED & ABELS Department', 'BTVTED & ABELS Department'),
-        ('BSA & BSAIS Department', 'BSA & BSAIS Department'),
-        ('GAD', 'GAD'),
-        ('Supplies', 'Supplies'),
-        ('LMSTC & DHRS', 'LMSTC & DHRS'),
-        ('Library', 'Library'),
-        ('OSAS', 'OSAS'),
-        ('Admin', 'Admin'),
-        ('PE Department', 'PE Department'),
-        ('BSIT Department', 'BSIT Department'),
-        ('Alumni', 'Alumni'),
-    ]
     name = models.CharField(max_length=200)
     duty = models.CharField(max_length=2, choices=DUTY_CHOICES, default='AM')
-    office = models.CharField(max_length=100, choices=OFFICE_CHOICES, blank=True, null=True)
+    office = models.CharField(max_length=100, blank=True, null=True)  # values driven by SystemSettings.offices
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
@@ -50,19 +27,9 @@ class Employee(models.Model):
 
 
 class UserProfile(models.Model):
-    ROLE_CHOICES = [
-        ('SuperAdmin', 'SuperAdmin'),
-        ('President', 'President'),
-        ('Vice President', 'Vice President'),
-        ('Secretary', 'Secretary'),
-        ('Treasurer', 'Treasurer'),
-        ('Auditor', 'Auditor'),
-        ('PIO', 'PIO'),
-        ('Member', 'Member'),
-    ]
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
     employee = models.OneToOneField(Employee, on_delete=models.SET_NULL, null=True, blank=True, related_name='user_profile')
-    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='Member')
+    role = models.CharField(max_length=50, default='Member')  # valid values are keys of SystemSettings.role_capabilities
     profile_pic = models.URLField(max_length=500, blank=True, null=True)  # Cloudinary URL
     cloudinary_public_id = models.CharField(max_length=300, blank=True, null=True)  # Stored on upload; fallback: regex-extracted from profile_pic
     profile_pic_uploaded_at = models.DateTimeField(null=True, blank=True)
@@ -442,3 +409,102 @@ class StorageAuditLog(models.Model):
 
     def __str__(self):
         return f"[{self.action}] by {self.actor_name} at {self.created_at}"
+
+
+# ── System Settings (singleton) ───────────────────────────────────────────────
+
+DEFAULT_ROLE_CAPABILITIES = {
+    'SuperAdmin': {
+        'is_protected': True,
+        'capabilities': [
+            'can_manage_employees', 'can_create_dtr', 'can_scan_attendance',
+            'can_view_users', 'can_manage_storage', 'can_manage_funds', 'can_access_system_settings',
+        ],
+    },
+    'President': {
+        'is_protected': False,
+        'capabilities': ['can_manage_employees', 'can_create_dtr', 'can_view_users'],
+    },
+    'Vice President': {
+        'is_protected': False,
+        'capabilities': ['can_manage_employees', 'can_create_dtr'],
+    },
+    'Secretary': {
+        'is_protected': False,
+        'capabilities': ['can_create_dtr'],
+    },
+    'Treasurer': {
+        'is_protected': False,
+        'capabilities': [],
+    },
+    'Auditor': {
+        'is_protected': False,
+        'capabilities': [],
+    },
+    'PIO': {
+        'is_protected': False,
+        'capabilities': ['can_scan_attendance'],
+    },
+    'Member': {
+        'is_protected': False,
+        'capabilities': [],
+    },
+}
+
+DEFAULT_OFFICES = [
+    'Finance', 'Registrar', 'Property', 'Clinic', 'Admission & Guidance',
+    'HR', 'BSSW Department', 'ICES', 'BSE Department', 'BSPA Department',
+    'BTVTED & ABELS Department', 'BSA & BSAIS Department', 'GAD', 'Supplies',
+    'LMSTC & DHRS', 'Library', 'OSAS', 'Admin', 'PE Department',
+    'BSIT Department', 'Alumni',
+]
+
+
+class SystemSettings(models.Model):
+    """
+    Singleton configuration model — only one row ever exists (pk=1).
+    Access via SystemSettings.objects.get() or SystemSettings.load().
+    """
+    # ── Branding ──────────────────────────────────────────────────────────
+    logo_left_url        = models.URLField(max_length=500, blank=True, null=True)
+    logo_left_public_id  = models.CharField(max_length=300, blank=True, null=True)
+    logo_right_url       = models.URLField(max_length=500, blank=True, null=True)
+    logo_right_public_id = models.CharField(max_length=300, blank=True, null=True)
+
+    # ── Organization ──────────────────────────────────────────────────────
+    offices = models.JSONField(default=list)  # list[str]; seeded from distinct Employee.office values
+
+    # ── Roles & Permissions ───────────────────────────────────────────────
+    role_capabilities = models.JSONField(default=dict)  # {role: {is_protected, capabilities[]}}
+
+    # ── Attendance Rules ──────────────────────────────────────────────────
+    late_threshold_am = models.TimeField(default='08:00')  # replaces hardcoded LATE_THRESHOLDS
+    late_threshold_pm = models.TimeField(default='13:00')
+
+    # ── Generator Defaults ────────────────────────────────────────────────
+    default_daily_target_hours = models.IntegerField(default=8)
+    generator_fix_hours_min    = models.FloatField(default=4.0)  # Fix/Fix All clamp lower bound per duty block
+    generator_fix_hours_max    = models.FloatField(default=4.0)  # Fix/Fix All clamp upper bound per duty block
+
+    # ── DTR Document ──────────────────────────────────────────────────────
+    verifier_name     = models.CharField(max_length=200, default='ALYSSA MARIE L. MIJARES')
+    verifier_position = models.CharField(max_length=200, default='Acting College Administrator')
+
+    class Meta:
+        verbose_name = 'System Settings'
+        verbose_name_plural = 'System Settings'
+
+    def __str__(self):
+        return 'System Settings'
+
+    @classmethod
+    def load(cls):
+        """Return the singleton row, creating it with defaults if it doesn't exist yet."""
+        obj, _ = cls.objects.get_or_create(
+            pk=1,
+            defaults={
+                'offices': DEFAULT_OFFICES,
+                'role_capabilities': DEFAULT_ROLE_CAPABILITIES,
+            },
+        )
+        return obj

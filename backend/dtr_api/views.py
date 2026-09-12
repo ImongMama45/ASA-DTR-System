@@ -779,11 +779,9 @@ def _log_anomaly(employee, user, reason):
 
 
 # ── Tardiness detection helpers ───────────────────────────────────────────────
-
-LATE_THRESHOLDS = {
-    'AM_ARRIVAL': (8, 0),    # 08:00 PHT
-    'PM_ARRIVAL': (13, 0),   # 13:00 PHT
-}
+# LATE_THRESHOLDS removed — thresholds are now read from SystemSettings via
+# get_cached_settings() (60s TTL process-level cache) so they can be changed
+# in System Settings without a redeploy.
 
 
 def _cutoff_for_date(d):
@@ -818,9 +816,11 @@ def _check_arrival_anomalies(employee, scan_type, record_timestamp, user):
         )
         return  # wrong-shift never counts toward tardiness
 
-    threshold_h, threshold_m = LATE_THRESHOLDS[scan_type]
+    from .system_settings_views import get_cached_settings
+    cfg = get_cached_settings()
+    threshold_time = cfg.late_threshold_am if scan_type == 'AM_ARRIVAL' else cfg.late_threshold_pm
     threshold_dt = local_ts.replace(
-        hour=threshold_h, minute=threshold_m, second=0, microsecond=0
+        hour=threshold_time.hour, minute=threshold_time.minute, second=0, microsecond=0
     )
 
     if local_ts > threshold_dt:
@@ -997,9 +997,11 @@ def attendance_scan(request):
 
                         # ── Roll back any tardiness counted under the OLD type ──────
                         old_ts = timezone.localtime(locked_arrival.timestamp)
-                        old_threshold_h, old_threshold_m = LATE_THRESHOLDS[locked_arrival.scan_type]
+                        from .system_settings_views import get_cached_settings
+                        _cfg = get_cached_settings()
+                        _thr = _cfg.late_threshold_am if locked_arrival.scan_type == 'AM_ARRIVAL' else _cfg.late_threshold_pm
                         old_threshold_dt = old_ts.replace(
-                            hour=old_threshold_h, minute=old_threshold_m,
+                            hour=_thr.hour, minute=_thr.minute,
                             second=0, microsecond=0
                         )
                         old_is_am_scan  = (locked_arrival.scan_type == 'AM_ARRIVAL')
@@ -1337,8 +1339,10 @@ def attendance_manual(request):
         for old_rec in existing_records:
             if old_rec.scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL'):
                 old_ts = timezone.localtime(old_rec.timestamp)
-                threshold_h, threshold_m = LATE_THRESHOLDS[old_rec.scan_type]
-                threshold_dt = old_ts.replace(hour=threshold_h, minute=threshold_m, second=0, microsecond=0)
+                from .system_settings_views import get_cached_settings
+                _cfg = get_cached_settings()
+                _thr = _cfg.late_threshold_am if old_rec.scan_type == 'AM_ARRIVAL' else _cfg.late_threshold_pm
+                threshold_dt = old_ts.replace(hour=_thr.hour, minute=_thr.minute, second=0, microsecond=0)
                 
                 is_am = (old_rec.scan_type == 'AM_ARRIVAL')
                 duty_mismatch = (employee.duty == 'AM' and not is_am) or (employee.duty == 'PM' and is_am)
