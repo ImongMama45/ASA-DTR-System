@@ -104,11 +104,13 @@ export async function fetchTreasurySummary() {
 }
 
 // ── Attendance helpers ─────────────────────────────────────────────────────────
-export async function scanAttendance(qrPayload, intent, location = '') {
+export async function scanAttendance(qrPayload, intent, location = '', clientScanId = null) {
   const res = await fetch(`${API_BASE}/attendance/scan/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify({ qr_payload: qrPayload, intent, location }),
+    // client_scan_id makes the request idempotent: if the response is lost and
+    // the scan is re-sent from the offline queue, the server won't duplicate it.
+    body: JSON.stringify({ qr_payload: qrPayload, intent, location, client_scan_id: clientScanId }),
   });
   if (!res.ok) {
     let errData;

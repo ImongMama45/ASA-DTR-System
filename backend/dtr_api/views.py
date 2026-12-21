@@ -1,4 +1,6 @@
+import calendar
 import logging
+from decimal import Decimal, InvalidOperation
 
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes, action
@@ -6,7 +8,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from django.utils import timezone
 from datetime import timedelta
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from django.core.cache import cache
 import json
 
@@ -233,6 +235,43 @@ class DTRBatchViewSet(viewsets.ModelViewSet):
 
 
 # ── HIGHEST HARM: fund payment write path ─────────────────────────────────────
+_FUND_MAX_AMOUNT = Decimal('9999.99')  # FundPayment.amount is max_digits=6, decimal_places=2
+
+
+def _clean_fund_payment_fields(year, month, cutoff, amount):
+    """
+    Validate and normalise fund payment fields.
+    Returns (year:int, month:int 1-12, cutoff:int 1|16, amount:Decimal).
+    Raises ValueError with a user-facing message on bad input.
+    """
+    try:
+        year = int(year)
+        month = int(month)
+        cutoff = int(cutoff)
+    except (TypeError, ValueError):
+        raise ValueError('year, month and cutoff must be integers.')
+    if not (2000 <= year <= 2100):
+        raise ValueError('year is out of range.')
+    if not (1 <= month <= 12):
+        raise ValueError('month must be 1-12.')
+    if cutoff not in (1, 16):
+        raise ValueError('cutoff must be 1 or 16.')
+    try:
+        amount = Decimal(str(amount if amount not in (None, '') else 0)).quantize(Decimal('0.01'))
+    except (InvalidOperation, ValueError):
+        raise ValueError('amount must be a number.')
+    if not amount.is_finite() or amount < 0 or amount > _FUND_MAX_AMOUNT:
+        raise ValueError(f'amount must be between 0 and {_FUND_MAX_AMOUNT}.')
+    return year, month, cutoff, amount
+
+
+def _cutoff_label(year, month, cutoff):
+    """'15' for the first cutoff, else the real last day of the month (28-31)."""
+    if cutoff == 1:
+        return '15'
+    return str(calendar.monthrange(year, month)[1])
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def fund_payments_list(request):
@@ -240,7 +279,10 @@ def fund_payments_list(request):
     year = request.query_params.get('year')
     qs = FundPayment.objects.select_related('employee')
     if year:
-        qs = qs.filter(year=int(year))
+        try:
+            qs = qs.filter(year=int(year))
+        except (TypeError, ValueError):
+            return Response({'error': 'year must be an integer.'}, status=status.HTTP_400_BAD_REQUEST)
     serializer = FundPaymentSerializer(qs, many=True)
     return Response(serializer.data)
 
@@ -250,10 +292,15 @@ def fund_payment_upsert(request):
     """Create or update a single fund payment record."""
     employee_local_id = request.data.get('employee_local_id')
     employee_id = request.data.get('employee_id')
-    year = request.data.get('year')
-    month = request.data.get('month')
-    cutoff = request.data.get('cutoff')
-    amount = request.data.get('amount', 0)
+    try:
+        year, month, cutoff, amount = _clean_fund_payment_fields(
+            request.data.get('year'),
+            request.data.get('month'),
+            request.data.get('cutoff'),
+            request.data.get('amount', 0),
+        )
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     emp = None
     if employee_id:
@@ -266,9 +313,9 @@ def fund_payment_upsert(request):
 
     obj, _ = FundPayment.objects.update_or_create(
         employee=emp,
-        year=int(year),
-        month=int(month),
-        cutoff=int(cutoff),
+        year=year,
+        month=month,
+        cutoff=cutoff,
         defaults={'amount': amount},
     )
 
@@ -284,8 +331,8 @@ def fund_payment_upsert(request):
         from .models import ActivityLog, UserProfile
         profile = UserProfile.objects.filter(employee=emp).select_related('user').first()
         month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        m_name = month_names[int(month) - 1] if 1 <= int(month) <= 12 else str(month)
-        c_name = '15' if int(cutoff) == 1 else '31'
+        m_name = month_names[month - 1]
+        c_name = _cutoff_label(year, month, cutoff)
         recorded_by = request.user.username
 
         # Log for the employee whose funds were changed
@@ -381,23 +428,36 @@ def sync_view(request):
         elif action == 'DELETE_EMPLOYEE':
             Employee.objects.filter(local_id=str(payload.get('id', ''))).delete()
         elif action == 'UPSERT_FUND_PAYMENT':
-            emp = Employee.objects.filter(local_id=str(payload.get('employeeId', ''))).first()
-            if emp:
-                FundPayment.objects.update_or_create(
-                    employee=emp,
-                    year=payload.get('year'),
-                    month=payload.get('month'),
-                    cutoff=payload.get('cutoff'),
-                    defaults={'amount': payload.get('amount', 0)},
-                )
-                SheetsSyncState.mark_dirty()
-                # Mirror the direct endpoint: attempt a throttled inline sync so
-                # offline-queued fund edits reach Sheets promptly, not just on
-                # the next manual "Sync Now" click.
-                try:
-                    sheets_sync.run_sync_if_needed()
-                except Exception as exc:
-                    logger.warning("Inline sheet sync (sync_view) failed (non-fatal): %s", exc)
+            # Offline-queued edits from the Fund Tracker send the server
+            # Employee pk as `employee_id`; older clients sent `employeeId`
+            # as the local_id.
+            emp = None
+            if payload.get('employee_id'):
+                emp = Employee.objects.filter(id=payload.get('employee_id')).first()
+            if not emp and payload.get('employeeId'):
+                emp = Employee.objects.filter(local_id=str(payload.get('employeeId'))).first()
+            if not emp:
+                # Raise so the SyncLog records a failure instead of a silent "success".
+                raise ValueError('Employee not found for UPSERT_FUND_PAYMENT.')
+            year, month, cutoff, amount = _clean_fund_payment_fields(
+                payload.get('year'), payload.get('month'),
+                payload.get('cutoff'), payload.get('amount', 0),
+            )
+            FundPayment.objects.update_or_create(
+                employee=emp,
+                year=year,
+                month=month,
+                cutoff=cutoff,
+                defaults={'amount': amount},
+            )
+            SheetsSyncState.mark_dirty()
+            # Mirror the direct endpoint: attempt a throttled inline sync so
+            # offline-queued fund edits reach Sheets promptly, not just on
+            # the next manual "Sync Now" click.
+            try:
+                sheets_sync.run_sync_if_needed()
+            except Exception as exc:
+                logger.warning("Inline sheet sync (sync_view) failed (non-fatal): %s", exc)
         elif action == 'CREATE_BATCH':
             batch = DTRBatch(
                 label=payload.get('label', ''),
@@ -583,8 +643,13 @@ def _current_total_budget_breakdown():
     fund_edit_subs = TreasuryTransaction.objects.filter(
         transaction_type=TreasuryTransaction.TransactionType.FUND_EDIT_SUB
     ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
-    
-    total = contributions + deposits - withdrawals + fund_edit_adds - fund_edit_subs
+
+    # FUND_EDIT_ADD / FUND_EDIT_SUB rows are an audit log of edits that were
+    # ALREADY applied to FundPayment (each cell edit upserts a FundPayment row,
+    # so `contributions` already reflects it). Adding them here again counted
+    # every fund edit twice (the "adding too much" / phantom balance bug).
+    # They are still returned below for display only.
+    total = contributions + deposits - withdrawals
     return {
         'total_budget': str(total),
         'sa_contributions': str(contributions),
@@ -649,10 +714,12 @@ class TreasuryTransactionViewSet(mixins.ListModelMixin,
             new_balance = current_total - amount
         elif transaction_type == TreasuryTransaction.TransactionType.DEPOSIT:
             new_balance = current_total + amount
-        elif transaction_type == TreasuryTransaction.TransactionType.FUND_EDIT_ADD:
-            new_balance = current_total + amount
-        elif transaction_type == TreasuryTransaction.TransactionType.FUND_EDIT_SUB:
-            new_balance = current_total - amount
+        elif transaction_type in (TreasuryTransaction.TransactionType.FUND_EDIT_ADD,
+                                  TreasuryTransaction.TransactionType.FUND_EDIT_SUB):
+            # The FundPayment upserts for this edit session were already saved,
+            # so current_total is already the post-edit balance. Applying the
+            # amount again would double count it.
+            new_balance = current_total
         else:
             new_balance = current_total
 
@@ -754,6 +821,12 @@ def admin_clean_treasury(request):
 # ══════════════════════════════════════════════════════════════════════════════
 # ── ATTENDANCE SYSTEM ────────────────────────────────────────────────────────
 # ══════════════════════════════════════════════════════════════════════════════
+
+# Offline scanning limits. Offline scans carry the device's (clock-corrected)
+# scan time; reject anything implausibly old or in the future.
+OFFLINE_SCAN_MAX_AGE = timedelta(days=7)
+OFFLINE_SCAN_MAX_FUTURE_SKEW = timedelta(minutes=5)
+
 
 def _officer_snapshot(user):
     """Capture the officer's name and role at the time of the action.
@@ -861,11 +934,44 @@ def attendance_scan(request):
     import json as _json
 
     qr_payload = request.data.get('qr_payload', '')
-    intent = request.data.get('intent', '').upper()
+    intent = (request.data.get('intent') or '').upper()
     location = request.data.get('location', '')
+    client_scan_id = (str(request.data.get('client_scan_id') or '').strip()[:64]) or None
+    scanned_at_raw = request.data.get('scanned_at')
 
     if intent not in ('IN', 'OUT'):
         return Response({'error': 'Intent must be "IN" or "OUT".'}, status=status.HTTP_400_BAD_REQUEST)
+
+    # ── Idempotency: a retried / re-synced scan returns the original record ──
+    if client_scan_id:
+        existing = AttendanceRecord.objects.filter(client_scan_id=client_scan_id).first()
+        if existing:
+            return Response({
+                'record': AttendanceRecordSerializer(existing).data,
+                'anomaly': None,
+                'blocked': False,
+                'duplicate': True,
+            }, status=status.HTTP_200_OK)
+
+    # ── Offline scans carry the device time of the scan ──────────────────────
+    is_offline_scan = bool(scanned_at_raw)
+    scan_time_utc = timezone.now()
+    if is_offline_scan:
+        from django.utils.dateparse import parse_datetime
+        parsed = parse_datetime(str(scanned_at_raw))
+        if parsed is None:
+            return Response({'error': 'scanned_at must be an ISO-8601 datetime.'}, status=status.HTTP_400_BAD_REQUEST)
+        if timezone.is_naive(parsed):
+            parsed = timezone.make_aware(parsed, timezone.get_current_timezone())
+        now_check = timezone.now()
+        if parsed > now_check + OFFLINE_SCAN_MAX_FUTURE_SKEW:
+            return Response({'error': 'Offline scan time is in the future — check the scanner device clock.', 'blocked': True},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if parsed < now_check - OFFLINE_SCAN_MAX_AGE:
+            return Response({'error': f'Offline scan is older than {OFFLINE_SCAN_MAX_AGE.days} days and cannot be synced. Use Manual Entry.', 'blocked': True},
+                            status=status.HTTP_400_BAD_REQUEST)
+        # Small positive skew is clamped to "now" so it can't land in the future.
+        scan_time_utc = min(parsed, now_check)
 
     try:
         raw = _json.loads(qr_payload)
@@ -899,17 +1005,34 @@ def attendance_scan(request):
         )
 
     # ── State machine ──────────────────────────────────────────────────────
-    now_utc = timezone.now()
+    # For online scans scan_time_utc is the server clock (unchanged behaviour).
+    # For offline scans it is the time the scan actually happened, so every
+    # rule below (AM/PM, 4-hour minimum, lateness) is judged at that moment.
+    now_utc = scan_time_utc
     now_local = timezone.localtime(now_utc)
     today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
     today_end = today_start + timezone.timedelta(days=1)
-    today_records = list(
-        AttendanceRecord.objects.filter(
-            employee=employee,
-            timestamp__gte=today_start,
-            timestamp__lt=today_end,
-        ).order_by('timestamp')
+    day_qs = AttendanceRecord.objects.filter(
+        employee=employee,
+        timestamp__gte=today_start,
+        timestamp__lt=today_end,
     )
+    if is_offline_scan:
+        # Conflict guard: if the server already has scans for this employee
+        # LATER on the same day, inserting an earlier scan would rewrite the
+        # day's sequence. Reject it for a human to resolve via Manual Entry.
+        later = day_qs.filter(timestamp__gt=now_utc).order_by('timestamp').first()
+        if later:
+            reason = (
+                f"Offline scan conflict — {intent} at {now_local.strftime('%H:%M')} "
+                f"is earlier than an existing {later.scan_type} at "
+                f"{timezone.localtime(later.timestamp).strftime('%H:%M')}"
+            )
+            _log_anomaly(employee, request.user, reason)
+            return Response({'error': reason, 'anomaly': True, 'blocked': True, 'conflict': True},
+                            status=status.HTTP_409_CONFLICT)
+        day_qs = day_qs.filter(timestamp__lte=now_utc)
+    today_records = list(day_qs.order_by('timestamp'))
     record_count = len(today_records)
 
     last = today_records[-1] if today_records else None
@@ -1042,6 +1165,8 @@ def attendance_scan(request):
                         )
 
     if is_blocked:
+        if is_offline_scan:
+            anomaly_reason = f"{anomaly_reason} (offline scan at {now_local.strftime('%H:%M')})"
         _log_anomaly(employee, request.user, anomaly_reason)
         return Response(
             {'error': anomaly_reason, 'anomaly': True, 'blocked': True},
@@ -1049,16 +1174,26 @@ def attendance_scan(request):
         )
 
     officer_name, officer_role = _officer_snapshot(request.user)
-    record = AttendanceRecord.objects.create(
-        employee=employee,
-        scan_type=scan_type,
-        timestamp=now_utc,
-        scanned_by=request.user,
-        scanned_by_name=officer_name,
-        scanned_by_role=officer_role,
-        source='SCAN',
-        location=location,
-    )
+    try:
+        record = AttendanceRecord.objects.create(
+            employee=employee,
+            scan_type=scan_type,
+            timestamp=now_utc,
+            scanned_by=request.user,
+            scanned_by_name=officer_name,
+            scanned_by_role=officer_role,
+            source='SCAN',
+            location=location,
+            client_scan_id=client_scan_id,
+            offline_scanned=is_offline_scan,
+        )
+    except IntegrityError:
+        # Two copies of the same client_scan_id raced; return the winner.
+        existing = AttendanceRecord.objects.filter(client_scan_id=client_scan_id).first()
+        if existing:
+            return Response({'record': AttendanceRecordSerializer(existing).data, 'anomaly': None,
+                             'blocked': False, 'duplicate': True}, status=status.HTTP_200_OK)
+        raise
 
     # Late / wrong-shift detection (arrival scans only — departure never triggers this)
     if scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL'):
@@ -1075,6 +1210,39 @@ def attendance_scan(request):
         'anomaly': AttendanceAnomalySerializer(anomaly_obj).data if anomaly_obj else None,
         'blocked': False,
     }, status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET'])
+@permission_classes([CanScanAttendance])
+def attendance_scanner_cache(request):
+    """
+    GET /api/attendance/scanner-cache/
+    Snapshot the scanner device stores locally so it can keep scanning while
+    offline: the employee roster (incl. card_version, to reject revoked cards
+    offline) and today's attendance records (to know who is logged in/out).
+    Read-only; officers only (same permission as scanning).
+    """
+    now = timezone.localtime(timezone.now())
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_end = today_start + timezone.timedelta(days=1)
+
+    employees = list(
+        Employee.objects.values('id', 'name', 'duty', 'is_active', 'card_version')
+    )
+    records = list(
+        AttendanceRecord.objects.filter(
+            timestamp__gte=today_start, timestamp__lt=today_end, employee__isnull=False,
+        ).order_by('timestamp').values('id', 'employee_id', 'scan_type', 'timestamp')
+    )
+    for r in records:
+        r['timestamp'] = r['timestamp'].isoformat()
+
+    return Response({
+        'server_time': now.isoformat(),
+        'date': today_start.date().isoformat(),
+        'employees': employees,
+        'records': records,
+    })
 
 
 @api_view(['POST'])
@@ -1126,7 +1294,11 @@ def attendance_scan_status(request):
     last = today_records[-1] if today_records else None
     open_arrival = last if last and last.scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL') else None
 
-    can_login = open_arrival is None and len(today_records) < 4
+    # One shift per day: attendance_scan blocks a second IN once ANY arrival
+    # exists today ("Already logged IN today"). The preview must match, or the
+    # scanner shows an enabled "Logged In" button that always gets refused.
+    has_arrival_today = any(r.scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL') for r in today_records)
+    can_login = open_arrival is None and not has_arrival_today and len(today_records) < 4
     can_logout = False
     seconds_remaining = 0
 

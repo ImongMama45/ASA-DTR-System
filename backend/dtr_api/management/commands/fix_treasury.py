@@ -114,10 +114,12 @@ class Command(BaseCommand):
         self.stdout.write(f"  FundPayment sum (SA contributions):  {_fmt(fp)}")
         self.stdout.write(f"  Deposits:                            {_fmt(deps)}")
         self.stdout.write(f"  Withdrawals:                        -{_fmt(wds)}")
-        self.stdout.write(f"  FUND_EDIT_ADD total:                +{_fmt(fa)}")
-        self.stdout.write(f"  FUND_EDIT_SUB total:                -{_fmt(fs)}")
+        self.stdout.write(f"  FUND_EDIT_ADD total (log only):      {_fmt(fa)}")
+        self.stdout.write(f"  FUND_EDIT_SUB total (log only):      {_fmt(fs)}")
         self.stdout.write("-" * 65)
-        self.stdout.write(f"  Current live balance:                {_fmt(fp + deps - wds + fa - fs)}")
+        # FUND_EDIT rows only log edits already applied to FundPayment, so they
+        # are NOT part of the balance (matches views._current_total_budget_breakdown).
+        self.stdout.write(f"  Current live balance:                {_fmt(fp + deps - wds)}")
         self.stdout.write("=" * 65 + "\n")
 
         self.stdout.write(self.style.SUCCESS("  ALL FUND_EDIT TRANSACTIONS"))
@@ -226,10 +228,7 @@ class Command(BaseCommand):
                 running -= tx.amount
             elif tx.transaction_type == "WITHDRAWAL":
                 running += tx.amount
-            elif tx.transaction_type == "FUND_EDIT_ADD":
-                running -= tx.amount
-            elif tx.transaction_type == "FUND_EDIT_SUB":
-                running += tx.amount
+            # FUND_EDIT_* rows do not move the balance (log only).
 
         # running is now the estimated pre-transaction baseline.
         self.stdout.write(f"  Estimated pre-transaction baseline: {_fmt(running)}")
@@ -242,10 +241,7 @@ class Command(BaseCommand):
                     running += tx.amount
                 elif tx.transaction_type == "WITHDRAWAL":
                     running -= tx.amount
-                elif tx.transaction_type == "FUND_EDIT_ADD":
-                    running += tx.amount
-                elif tx.transaction_type == "FUND_EDIT_SUB":
-                    running -= tx.amount
+                # FUND_EDIT_* rows do not move the balance (log only).
 
                 if tx.running_balance != running:
                     tx.running_balance = running

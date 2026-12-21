@@ -1,7 +1,25 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Camera, X, LogIn, LogOut, AlertTriangle, CheckCircle, Loader, Clock } from 'lucide-react';
+import { Camera, X, LogIn, LogOut, AlertTriangle, CheckCircle, Loader, Clock, CloudOff } from 'lucide-react';
 import jsQR from 'jsqr';
 import { scanAttendance, checkScanStatus } from '../hooks/useSync';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  SCAN_LABELS, OFFLINE_SCANS_CHANGED, correctedNowMs, getScannerCache, getOfflineQueue,
+  lookupOfflineEmployee, offlineScanStatus, evaluateOfflineScan, queueOfflineScan,
+  rememberServerRecord, dismissRejectedScan, newClientScanId,
+} from '../utils/offlineScan';
+
+// True when a request failed because the server couldn't be reached (offline,
+// DNS, Render down / restarting) rather than because the server said "no".
+function isUnreachable(err) {
+  if (err instanceof TypeError) return true; // fetch() network failure
+  return /^HTTP 5\d\d$/.test(err?.message || '');
+}
+
+function fmtCacheAge(ms) {
+  if (!ms) return 'never';
+  return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
 
 /**
  * CameraModal — scan-then-choose flow.
@@ -13,8 +31,13 @@ import { scanAttendance, checkScanStatus } from '../hooks/useSync';
  *    returned by the backend — never inferred client-side.
  * 4. Submit on button press via the existing /attendance/scan/ endpoint,
  *    which independently re-checks and enforces the same rule server-side.
+ *
+ * Offline: if the server can't be reached, steps 2–4 run locally against the
+ * data cached on this device (utils/offlineScan.js) and the scan is queued.
+ * The server re-validates every queued scan when it syncs.
  */
-export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
+export default function CameraModal({ isOpen, onClose, currentEmployeeId, isOnline = true }) {
+  const { user } = useAuth();
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
@@ -28,6 +51,13 @@ export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
   const [secondsRemaining, setSecondsRemaining] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null); // { type, message, details, anomaly }
+  const [queueVersion, setQueueVersion] = useState(0); // re-render when offline queue changes
+
+  useEffect(() => {
+    const onChange = () => setQueueVersion(v => v + 1);
+    window.addEventListener(OFFLINE_SCANS_CHANGED, onChange);
+    return () => window.removeEventListener(OFFLINE_SCANS_CHANGED, onChange);
+  }, []);
 
   const startCamera = useCallback(async () => {
     try {
@@ -118,56 +148,123 @@ export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
     }
 
     setDecodedPayload(data);
+
+    if (!isOnline) {
+      enterOfflineMode(parsed, data);
+      return;
+    }
+
     setCheckingStatus(true);
     try {
       const s = await checkScanStatus(data);
       setStatus(s);
       setSecondsRemaining(s.seconds_remaining || 0);
     } catch (err) {
-      const message = (err && (err.error || err.message)) || 'Could not verify this employee. Please try again.';
-      setResult({ type: 'error', message });
-      setDecodedPayload(null);
+      if (isUnreachable(err)) {
+        // Server unreachable — continue with the data saved on this device.
+        enterOfflineMode(parsed, data);
+      } else {
+        const message = (err && (err.error || err.message || err.detail)) || 'Could not verify this employee. Please try again.';
+        setResult({ type: 'error', message });
+        setDecodedPayload(null);
+      }
     }
     setCheckingStatus(false);
   };
+
+  /** Build the same status the server would return, from local data. */
+  function enterOfflineMode(parsed) {
+    const lookup = lookupOfflineEmployee(parsed);
+    if (lookup.error) {
+      setResult({ type: 'blocked', message: lookup.error });
+      setDecodedPayload(null);
+      return;
+    }
+    const s = offlineScanStatus(lookup.employee.id, correctedNowMs());
+    setStatus({
+      ...s,
+      employee_id: lookup.employee.id,
+      employee_name: lookup.employee.name,
+      offline: true,
+      warning: lookup.warning,
+    });
+    setSecondsRemaining(s.seconds_remaining || 0);
+  }
+
+  /** Judge the scan locally and queue it for sync. */
+  function submitOffline(intent, clientScanId = null) {
+    if (!user) {
+      setResult({ type: 'error', message: 'No saved login on this device — cannot scan offline.' });
+      return;
+    }
+    const at = correctedNowMs();
+    const employee = { id: status.employee_id, name: status.employee_name };
+    const verdict = evaluateOfflineScan(employee.id, intent, at);
+    if (!verdict.ok) {
+      setResult({ type: 'blocked', message: verdict.reason });
+      return;
+    }
+    queueOfflineScan({
+      qrPayload: decodedPayload, intent, employee, scanType: verdict.scan_type,
+      scannedAtMs: at, user, clientScanId,
+    });
+    setResult({
+      type: 'success',
+      offline: true,
+      message: employee.name,
+      details: `${SCAN_LABELS[verdict.scan_type]} · saved offline, will sync automatically`,
+      anomaly: verdict.reason,
+    });
+  }
 
   const handleChoice = async (intent) => {
     if (!decodedPayload || submitting) return;
     setSubmitting(true);
     setResult(null);
-    try {
-      const response = await scanAttendance(decodedPayload, intent);
-      if (response.blocked) {
-        setResult({ type: 'blocked', message: response.error });
-      } else {
-        const record = response.record;
-        const scanLabel = {
-          AM_ARRIVAL: 'AM — Logged In',
-          AM_DEPARTURE: 'AM — Logged Out',
-          PM_ARRIVAL: 'PM — Logged In',
-          PM_DEPARTURE: 'PM — Logged Out',
-        }[record.scan_type] || record.scan_type;
 
-        setResult({
-          type: 'success',
-          message: record.employee_name,
-          details: scanLabel,
-          anomaly: response.anomaly ? response.anomaly.reason : null,
-        });
-      }
-    } catch (err) {
-      if (err && err.blocked) {
-        setResult({ type: 'blocked', message: err.error });
-      } else if (err && err.error) {
-        setResult({ type: 'error', message: err.error });
-      } else {
-        setResult({ type: 'error', message: 'Scan failed. Please try again.' });
+    if (status?.offline) {
+      submitOffline(intent);
+    } else {
+      const clientScanId = newClientScanId();
+      try {
+        const response = await scanAttendance(decodedPayload, intent, '', clientScanId);
+        if (response.blocked) {
+          setResult({ type: 'blocked', message: response.error });
+        } else {
+          const record = response.record;
+          rememberServerRecord(record); // keep the offline cache current
+          setResult({
+            type: 'success',
+            message: record.employee_name,
+            details: SCAN_LABELS[record.scan_type] || record.scan_type,
+            anomaly: response.anomaly ? response.anomaly.reason : null,
+          });
+        }
+      } catch (err) {
+        if (isUnreachable(err)) {
+          // Connection dropped mid-scan: queue it with the SAME id, so if the
+          // request did reach the server the sync is treated as a duplicate.
+          submitOffline(intent, clientScanId);
+        } else if (err && err.blocked) {
+          setResult({ type: 'blocked', message: err.error });
+        } else if (err && err.error) {
+          setResult({ type: 'error', message: err.error });
+        } else {
+          setResult({ type: 'error', message: 'Scan failed. Please try again.' });
+        }
       }
     }
     setSubmitting(false);
     setStatus(null);
     setDecodedPayload(null);
   };
+
+  // Offline queue summary for this officer (re-read whenever it changes)
+  void queueVersion;
+  const queue = getOfflineQueue();
+  const myPending = queue.filter(q => q.status === 'pending' && q.officer_user_id === user?.id);
+  const myRejected = queue.filter(q => q.status === 'rejected' && q.officer_user_id === user?.id);
+  const scannerCache = getScannerCache();
 
   useEffect(() => {
     if (!isOpen) {
@@ -202,8 +299,21 @@ export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
         <X size={28} />
       </button>
 
-      <div style={{ color: '#fff', fontSize: 20, fontWeight: 700, marginBottom: 16 }}>
+      <div style={{ color: '#fff', fontSize: 20, fontWeight: 700, marginBottom: 8 }}>
         Attendance Scanner
+      </div>
+      <div style={{ marginBottom: 12, fontSize: 12, color: '#94a3b8', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+        {!isOnline && (
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#fbbf24', fontWeight: 600 }}>
+            <CloudOff size={14} /> Offline mode — scans are saved on this device
+          </span>
+        )}
+        {(!isOnline || myPending.length > 0) && (
+          <span>
+            Offline data updated: {fmtCacheAge(scannerCache?.fetchedAt)}
+            {myPending.length > 0 && <> · <strong style={{ color: '#fbbf24' }}>{myPending.length} scan{myPending.length === 1 ? '' : 's'} waiting to sync</strong></>}
+          </span>
+        )}
       </div>
 
       {/* Camera viewport */}
@@ -273,6 +383,19 @@ export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
           <div style={{ color: '#fff', fontSize: 18, fontWeight: 700, marginBottom: 4 }}>
             {status.employee_name}
           </div>
+          {status.offline && (
+            <div style={{
+              margin: '0 auto 10px', padding: '8px 12px', borderRadius: 8, maxWidth: 360,
+              background: 'rgba(251,191,36,0.12)', border: '1px solid rgba(251,191,36,0.4)',
+              color: '#fbbf24', fontSize: 12, lineHeight: 1.5,
+            }}>
+              <CloudOff size={12} style={{ display: 'inline', marginRight: 4 }} />
+              Offline check using this device's saved data
+              {scannerCache ? ` (updated ${fmtCacheAge(scannerCache.fetchedAt)})` : ' — no saved data yet, only scans made on this device are known'}.
+              The server re-checks this scan when it syncs.
+              {status.warning && <div style={{ marginTop: 4 }}>⚠ {status.warning}</div>}
+            </div>
+          )}
           <div style={{ color: '#64748b', fontSize: 12, marginBottom: 16 }}>
             {status.scans_today} scan{status.scans_today === 1 ? '' : 's'} today
             {status.last_scan_time && ` · last: ${new Date(status.last_scan_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
@@ -310,6 +433,15 @@ export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
               >
                 <LogOut size={18} /> Logged Out
               </button>
+            </div>
+          )}
+
+          {!status.can_login && !status.can_logout && !status.completed &&
+            status.last_scan_type && status.last_scan_type.endsWith('DEPARTURE') && (
+            <div style={{ color: '#f59e0b', fontSize: 13, marginBottom: 8 }}>
+              Shift already completed today (logged out at{' '}
+              {new Date(status.last_scan_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).
+              Only one shift per day is allowed.
             </div>
           )}
 
@@ -378,6 +510,36 @@ export default function CameraModal({ isOpen, onClose, currentEmployeeId }) {
           {result.anomaly && (
             <div style={{ color: '#f59e0b', fontSize: 12, marginTop: 8 }}>⚠ Note: {result.anomaly}</div>
           )}
+        </div>
+      )}
+
+      {/* Offline scans the server refused on sync — need a human decision */}
+      {myRejected.length > 0 && !showActionPhase && !submitting && (
+        <div style={{
+          marginTop: 16, maxWidth: 400, width: '100%', maxHeight: 180, overflowY: 'auto',
+          background: 'rgba(239,68,68,0.1)', border: '1px solid #ef444460', borderRadius: 12, padding: '10px 14px',
+        }}>
+          <div style={{ color: '#fca5a5', fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+            {myRejected.length} offline scan{myRejected.length === 1 ? ' was' : 's were'} rejected on sync
+          </div>
+          <div style={{ color: '#94a3b8', fontSize: 11, marginBottom: 8 }}>
+            Not recorded. Fix with Manual Entry if needed, then dismiss.
+          </div>
+          {myRejected.map(q => (
+            <div key={q.client_scan_id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '6px 0', borderTop: '1px solid #ffffff14' }}>
+              <div style={{ flex: 1, fontSize: 12, color: '#e2e8f0' }}>
+                <strong>{q.employee_name}</strong> · {q.intent === 'IN' ? 'Logged In' : 'Logged Out'} ·{' '}
+                {new Date(q.scanned_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                <div style={{ color: '#fca5a5', fontSize: 11 }}>{q.error}</div>
+              </div>
+              <button
+                onClick={() => dismissRejectedScan(q.client_scan_id)}
+                style={{ background: 'none', border: '1px solid #475569', color: '#94a3b8', borderRadius: 6, fontSize: 11, padding: '2px 8px', cursor: 'pointer' }}
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>

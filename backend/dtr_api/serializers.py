@@ -90,10 +90,12 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
             'id', 'employee', 'employee_name', 'employee_duty', 'employee_is_active', 'employee_role', 'scan_type', 'timestamp',
             'scanned_by', 'scanned_by_name', 'scanned_by_role', 'scanned_by_display',
             'source', 'location', 'proof_image', 'admin_notes', 'linked_anomaly',
+            'client_scan_id', 'offline_scanned',
         ]
         read_only_fields = [
             'id', 'timestamp', 'scanned_by', 'scanned_by_name',
             'scanned_by_role', 'source', 'linked_anomaly',
+            'client_scan_id', 'offline_scanned',
         ]
 
     def get_employee_name(self, obj):
