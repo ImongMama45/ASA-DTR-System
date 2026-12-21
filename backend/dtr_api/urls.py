@@ -49,6 +49,7 @@ urlpatterns = [
     # ── Attendance System ──────────────────────────────────────────────────
     path('attendance/scan/', views.attendance_scan, name='attendance-scan'),
     path('attendance/scan-status/', views.attendance_scan_status, name='attendance-scan-status'),
+    path('attendance/scanner-cache/', views.attendance_scanner_cache, name='attendance-scanner-cache'),
     path('attendance/stats/', views.attendance_stats, name='attendance-stats'),
     path('attendance/leaderboard/', views.attendance_leaderboard, name='attendance-leaderboard'),
     path('attendance/history/', views.attendance_history, name='attendance-history'),

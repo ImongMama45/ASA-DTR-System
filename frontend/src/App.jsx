@@ -19,6 +19,8 @@ import DataManagement from './pages/DataManagement';
 import CameraModal from './components/CameraModal';
 import ConfirmModal from './components/ConfirmModal';
 import { useSync } from './hooks/useSync';
+import { useOfflineScanSync } from './hooks/useOfflineScanSync';
+import Toast from './components/Toast';
 import { LayoutDashboard, Home, Users, Settings as SettingsIcon, Printer, Wallet, ShieldAlert, GraduationCap, UserCircle, Menu, X, ChevronRight, Activity, Camera, LogOut, Wifi, WifiOff, HardDrive } from 'lucide-react';
 import './App.css';
 
@@ -39,6 +41,7 @@ const PAGE_LABELS = {
 function AuthenticatedApp() {
   const { user, logout, isSuperAdmin, canManageEmployees, canCreateDTR, canScanAttendance, canViewUsers, canManageStorage, settings } = useAuth();
   const { isOnline, isSyncing } = useSync();
+  const offlineScans = useOfflineScanSync(isOnline);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
@@ -309,6 +312,12 @@ function AuthenticatedApp() {
                 onClick={() => setIsCameraOpen(true)}
               >
                 <Camera size={16} /> <span className="hide-mobile">Scan QR</span>
+                {offlineScans.pendingMine > 0 && (
+                  <span title={`${offlineScans.pendingMine} offline scan(s) waiting to sync`} style={{
+                    marginLeft: 6, background: '#f59e0b', color: '#fff', borderRadius: 10,
+                    padding: '0 6px', fontSize: 11, fontWeight: 700,
+                  }}>{offlineScans.pendingMine}</span>
+                )}
               </button>
             )}
             {isSyncing && <span className="status-badge syncing">↻ <span className="hide-mobile">Syncing…</span></span>}
@@ -345,12 +354,28 @@ function AuthenticatedApp() {
         isOpen={isCameraOpen}
         onClose={() => setIsCameraOpen(false)}
         currentEmployeeId={user?.employee_id}
+        isOnline={isOnline}
       />
+
+      {offlineScans.lastSync && (
+        <Toast
+          type={offlineScans.lastSync.rejected ? 'warning' : 'success'}
+          message={
+            `Offline scans synced: ${offlineScans.lastSync.synced}` +
+            (offlineScans.lastSync.rejected ? ` · ${offlineScans.lastSync.rejected} rejected (open the scanner to review)` : '')
+          }
+          onClose={offlineScans.clearLastSync}
+        />
+      )}
 
       <ConfirmModal
         isOpen={showLogoutModal}
         title="Sign Out"
-        message="Are you sure you want to sign out? Any unsaved changes may be lost."
+        message={
+          offlineScans.pendingMine > 0
+            ? `You have ${offlineScans.pendingMine} offline scan(s) not yet synced. They stay on this device and will sync the next time YOU sign in here while online. Sign out anyway?`
+            : 'Are you sure you want to sign out? Any unsaved changes may be lost.'
+        }
         onConfirm={() => { setShowLogoutModal(false); logout(); }}
         onCancel={() => setShowLogoutModal(false)}
       />

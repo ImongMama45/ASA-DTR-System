@@ -1,4 +1,6 @@
-const CACHE_NAME = 'dtr-system-v1';
+// Bump the version whenever caching rules change: activate() deletes old caches.
+// v2: stop faking API responses / caching the backend liveness ping (see below).
+const CACHE_NAME = 'dtr-system-v2';
 const OFFLINE_URL = '/index.html';
 
 // Assets to pre-cache on install
@@ -28,32 +30,42 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
 
-  // Never cache API calls — network only, fallback to offline JSON
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(event.request).catch(() =>
-        new Response(JSON.stringify({ offline: true }), {
-          headers: { 'Content-Type': 'application/json' }
-        })
-      )
-    );
+  // Let API calls and anything on another origin (the Render backend, its
+  // "/" liveness ping, CDNs) go straight to the network, untouched.
+  //  - Previously, offline API calls got a fake 200 `{offline:true}` reply,
+  //    so the app treated failures as successes (e.g. scans, logins).
+  //  - Cross-origin GETs were cached "cache-first", so the backend ping used
+  //    for the Online/Offline badge could be answered from cache and the app
+  //    would report Online while offline.
+  // Real network errors now reach the app, which handles offline itself.
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
+  if (event.request.method !== 'GET') return;
 
-  // For navigation requests — network first, fall back to cached index.html
+  // Navigation — network first, keep the cached app shell up to date so the
+  // app can still open offline (needed for offline scanning).
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match(OFFLINE_URL))
+      fetch(event.request)
+        .then(response => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then(c => c.put(OFFLINE_URL, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(OFFLINE_URL))
     );
     return;
   }
 
-  // For assets — cache first, then network
+  // Same-origin assets (hashed filenames) — cache first, then network
   event.respondWith(
     caches.match(event.request).then(cached => {
       if (cached) return cached;
       return fetch(event.request).then(response => {
-        if (response.ok && event.request.method === 'GET') {
+        if (response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then(c => c.put(event.request, clone));
         }

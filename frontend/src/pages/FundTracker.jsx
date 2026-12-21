@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getAllEmployees, seedEmployees } from '../db';
+import { getAllEmployees, seedEmployees, addToSyncQueue } from '../db';
 import { useAuth } from '../contexts/AuthContext';
 import ConfirmModal from '../components/ConfirmModal';
 import Toast from '../components/Toast';
@@ -183,6 +183,11 @@ function isAfterEnd(empEndStr, yr, monthIndex, cutoffType) {
   return endD < cutoffStart;
 }
 
+// '15' for the first cutoff, otherwise the real last day of the month (28–31).
+function cutoffLabel(yr, monthIndex, cutoffType) {
+  return cutoffType === 1 ? '15' : String(new Date(yr, monthIndex + 1, 0).getDate());
+}
+
 function getFormattedDate() {
   const d = new Date();
   return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}-${d.getFullYear()}`;
@@ -316,7 +321,7 @@ export default function FundTracker({ isOnline }) {
         setTotalBudget(data.total_budget);
       }
     } catch (_) { }
-  }, [isOnline]);
+  }, [isOnline, authFetch]);
 
   const fetchSyncStatus = useCallback(async () => {
     if (!isOnline) return;
@@ -362,64 +367,100 @@ export default function FundTracker({ isOnline }) {
   useEffect(() => { fetchSyncStatus(); }, [fetchSyncStatus]);
   useEffect(() => { fetchTotalBudget(); }, [fetchTotalBudget]);
 
-  async function savePayment(emp, monthIndex, cutoff, amount, isUndo = false) {
+  // Per-cell promise chain so rapid edits to the same cell (e.g. typing "15" in a
+  // partial input fires saves for "1" then "15") reach the server in order.
+  // Without this, the requests could land out of order and the server would
+  // keep the stale value.
+  const saveChainRef = useRef({});
+
+  function queueOfflineSave(emp, year_, month, cutoff, amount) {
+    return addToSyncQueue({
+      action: 'UPSERT_FUND_PAYMENT',
+      payload: { employee_id: emp.id, year: year_, month, cutoff, amount },
+    }).catch(err => console.warn('Could not queue offline fund edit', err));
+  }
+
+  function savePayment(emp, monthIndex, cutoff, amount, isUndo = false) {
     const key = `${emp.id}-${year}-${monthIndex + 1}-${cutoff}`;
     const dateStr = getFormattedDate();
     const newVal = { amount, date: dateStr };
+    const queryKey = ['fund-payments', year, { isOnline }];
+    const saveYear = year;
+    const month = monthIndex + 1;
 
     const prevValObj = payments[key];
     const prevAmount = prevValObj?.amount ?? 0;
 
+    const undoToast = (msg) => ({
+      type: 'success',
+      message: msg,
+      onUndo: () => {
+        savePayment(emp, monthIndex, cutoff, prevAmount, true);
+        setToastMessage({ type: 'success', message: 'Action undone.', onUndo: null });
+      }
+    });
+
     // Optimistic update: instantly update the React Query cache so the UI reflects
     // the change immediately without waiting for a network round-trip.
-    queryClient.setQueryData(['fund-payments', year, { isOnline }], prev => {
+    queryClient.setQueryData(queryKey, prev => {
       const next = { ...(prev || {}), [key]: newVal };
-      localStorage.setItem(`fundPayments-${year}`, JSON.stringify(next));
+      localStorage.setItem(`fundPayments-${saveYear}`, JSON.stringify(next));
       return next;
     });
 
-    if (isOnline && emp.id) {
+    if (!isOnline || !emp.id) {
+      // Previously offline edits only lived in localStorage and were silently
+      // overwritten by the next server fetch. Queue them so useSync pushes
+      // them to /api/sync/ when the connection returns.
+      if (emp.id) queueOfflineSave(emp, saveYear, month, cutoff, amount);
+      if (!isUndo) setToastMessage(undoToast(`Updated payment for ${emp.name} (saved offline, will sync)`));
+      return Promise.resolve();
+    }
+
+    const doSave = async () => {
       setSaving(true);
       try {
-        await authFetch(`${API_BASE}/fund-payments/upsert/`, {
+        const res = await authFetch(`${API_BASE}/fund-payments/upsert/`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            employee_id: emp.id,
-            year,
-            month: monthIndex + 1,
-            cutoff,
-            amount,
-          }),
+          body: JSON.stringify({ employee_id: emp.id, year: saveYear, month, cutoff, amount }),
         });
-        if (!isUndo) {
-          setToastMessage({
-            type: 'success',
-            message: `Updated payment for ${emp.name}`,
-            onUndo: () => {
-              savePayment(emp, monthIndex, cutoff, prevAmount, true);
-              setToastMessage({ type: 'success', message: 'Action undone.', onUndo: null });
-            }
+        if (!res.ok) {
+          // Server rejected the change (403 / 400 / 404 / 500). Previously this
+          // still showed "Updated payment" while the server kept the old value.
+          const errData = await res.json().catch(() => ({}));
+          queryClient.setQueryData(queryKey, prev => {
+            const next = { ...(prev || {}) };
+            if (prevValObj) next[key] = prevValObj; else delete next[key];
+            localStorage.setItem(`fundPayments-${saveYear}`, JSON.stringify(next));
+            return next;
           });
+          setToastMessage({
+            type: 'error',
+            message: errData.error || errData.detail || `Failed to save payment for ${emp.name} (HTTP ${res.status}).`,
+            onUndo: null,
+          });
+          return;
         }
+        if (!isUndo) setToastMessage(undoToast(`Updated payment for ${emp.name}`));
       } catch (e) {
-        console.warn('Fund save failed, stored locally.', e);
+        // Network failure — keep the optimistic value and queue it for sync.
+        console.warn('Fund save failed, queued for sync.', e);
+        await queueOfflineSave(emp, saveYear, month, cutoff, amount);
         if (!isUndo) {
-          setToastMessage({ type: 'warning', message: 'Saved locally (offline)', onUndo: null });
+          setToastMessage({ type: 'warning', message: 'Network error — saved locally, will sync when online.', onUndo: null });
         }
       } finally {
         setSaving(false);
       }
-    } else if (!isUndo) {
-      setToastMessage({
-        type: 'success',
-        message: `Updated payment for ${emp.name} (local)`,
-        onUndo: () => {
-          savePayment(emp, monthIndex, cutoff, prevAmount, true);
-          setToastMessage({ type: 'success', message: 'Action undone.', onUndo: null });
-        }
-      });
-    }
+    };
+
+    const chain = (saveChainRef.current[key] || Promise.resolve()).then(doSave, doSave);
+    saveChainRef.current[key] = chain;
+    chain.finally(() => {
+      if (saveChainRef.current[key] === chain) delete saveChainRef.current[key];
+    });
+    return chain;
   }
 
   function togglePayment(emp, monthIndex, cutoff) {
@@ -433,7 +474,7 @@ export default function FundTracker({ isOnline }) {
 
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const monthName = monthNames[monthIndex];
-    const cutoffName = cutoff === 1 ? '15' : '31';
+    const cutoffName = cutoffLabel(year, monthIndex, cutoff);
 
     let statusName = 'Unpaid';
     if (next === 20) statusName = 'Paid (₱20)';
@@ -510,6 +551,10 @@ export default function FundTracker({ isOnline }) {
 
     if (!initialEditState) return;
 
+    // Make sure every cell save from this session has reached the server before
+    // we log the edit, so the ledger's balance snapshot includes them.
+    await Promise.allSettled(Object.values(saveChainRef.current));
+
     let netChange = 0;
     let totalAbsolute = 0;
     const additions = [];
@@ -535,7 +580,7 @@ export default function FundTracker({ isOnline }) {
         const emp = employees.find(e => String(e.id) === String(empId));
         const empName = emp ? emp.name : 'Unknown Employee';
         const month = Number(parts[2]);
-        const cutoff = parts[3] === '1' ? '15' : '31';
+        const cutoff = cutoffLabel(Number(parts[1]), month - 1, Number(parts[3]));
         const monthName = monthNames[month - 1] || month;
         const sign = diff > 0 ? '+' : '-';
         const line = `    \u2022 ${empName} (${monthName} ${cutoff}): ${sign}PHP ${Math.abs(diff).toFixed(2)}`;
