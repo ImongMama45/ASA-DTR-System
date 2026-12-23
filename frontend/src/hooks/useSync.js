@@ -177,6 +177,15 @@ export async function submitManualAttendance(formData) {
   return res.json();
 }
 
+/** Batch Manual Entry pre-flight: what would each entry do? (read-only) */
+export async function checkManualBatch(date, entries) {
+  return apiFetch('/attendance/manual/check/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date, entries }),
+  });
+}
+
 export async function fetchEmployeeAttendance(employeeId, params = {}) {
   const qs = new URLSearchParams(params).toString();
   return apiFetch(`/attendance/employee/${employeeId}/${qs ? '?' + qs : ''}`);
