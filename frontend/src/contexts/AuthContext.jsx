@@ -149,13 +149,21 @@ export function AuthProvider({ children }) {
   }, [fetchMe]);
 
   const login = useCallback(async (username, password) => {
-    const res = await fetch(`${API_BASE}/auth/login/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Login failed.');
+    let res;
+    try {
+      res = await fetch(`${API_BASE}/auth/login/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+    } catch {
+      // Previously the raw browser text ("Failed to fetch") was shown.
+      throw new Error("Can't reach the server. Check your internet connection, then try again.");
+    }
+    const data = await res.json().catch(() => null);
+    if (res.status === 429) throw new Error('Too many sign-in attempts. Wait a minute, then try again.');
+    if (res.status >= 500 || !data) throw new Error("The server isn't responding right now. Try again in a minute.");
+    if (!res.ok) throw new Error(data.error || 'Sign-in failed. Check your username and password.');
     localStorage.setItem('access_token', data.access);
     localStorage.setItem('refresh_token', data.refresh);
     sessionStorage.removeItem('logout_reason');

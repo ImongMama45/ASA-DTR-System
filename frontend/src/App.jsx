@@ -389,18 +389,10 @@ function AppInner() {
 
   if (loading) {
     return (
-      <div style={{
-        minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: 'linear-gradient(135deg,#0f172a,#1e293b)',
-        color: '#94a3b8', fontSize: 14, gap: 12, flexDirection: 'column',
-      }}>
-        <div style={{
-          width: 40, height: 40, borderRadius: '50%',
-          border: '3px solid rgba(99,102,241,0.3)',
-          borderTop: '3px solid #6366f1',
-          animation: 'spin 0.8s linear infinite',
-        }} />
-        Loading…
+      <div className="app-boot" role="status" aria-live="polite">
+        <div className="app-boot-mark"><GraduationCap size={28} color="#fff" aria-hidden="true" /></div>
+        <div>Opening ASA DTR System…</div>
+        <div className="app-boot-bar" aria-hidden="true" />
       </div>
     );
   }

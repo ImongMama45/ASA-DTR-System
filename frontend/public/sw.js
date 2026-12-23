@@ -1,18 +1,42 @@
 // Bump the version whenever caching rules change: activate() deletes old caches.
 // v2: stop faking API responses / caching the backend liveness ping (see below).
-const CACHE_NAME = 'dtr-system-v2';
+// v3: pre-cache the built CSS/JS so the app is styled offline.
+const CACHE_NAME = 'dtr-system-v3';
 const OFFLINE_URL = '/index.html';
 
-// Assets to pre-cache on install
-const PRE_CACHE = [
-  '/',
-  '/index.html',
-];
+/**
+ * Cache index.html AND every same-origin file it references (the hashed
+ * /assets/*.js and *.css bundles, icon, manifest).
+ *
+ * Why: the SW registers on window 'load', so on the first visit the bundles
+ * were already downloaded before the SW could see them and never got cached.
+ * Offline, the cached index.html then asked for a CSS file that wasn't in the
+ * cache and the app showed up as plain, unstyled HTML.
+ *
+ * Also removes bundles from previous deploys so the cache doesn't grow forever.
+ */
+async function cacheAppShell(htmlResponse) {
+  const cache = await caches.open(CACHE_NAME);
+  const res = htmlResponse || await fetch(OFFLINE_URL, { cache: 'reload' });
+  if (!res.ok) return;
+  const html = await res.clone().text();
+  const urls = [...html.matchAll(/(?:src|href)="(\/[^"\/][^"]*)"/g)].map(m => m[1]);
+  // Fetch the assets first; only switch the cached index.html over once its
+  // files are cached, so the offline copy never points at missing files.
+  const results = await Promise.allSettled(urls.map(u => cache.add(new Request(u, { cache: 'reload' }))));
+  if (results.some(r => r.status === 'rejected')) return;
+  await cache.put(OFFLINE_URL, res);
+  const keep = new Set(urls.map(u => new URL(u, self.location.origin).href));
+  for (const req of await cache.keys()) {
+    const p = new URL(req.url).pathname;
+    if (p.startsWith('/assets/') && !keep.has(req.url)) await cache.delete(req);
+  }
+}
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(PRE_CACHE))
+    cacheAppShell()
+      .catch(err => console.warn('[sw] app shell pre-cache failed:', err))
       .then(() => self.skipWaiting())
   );
 });
@@ -49,20 +73,23 @@ self.addEventListener('fetch', event => {
     event.respondWith(
       fetch(event.request)
         .then(response => {
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then(c => c.put(OFFLINE_URL, clone));
+          if (response.ok && (response.headers.get('content-type') || '').includes('text/html')) {
+            // A new deploy may reference new bundles: cache them alongside.
+            event.waitUntil(cacheAppShell(response.clone()).catch(() => {}));
           }
           return response;
         })
-        .catch(() => caches.match(OFFLINE_URL))
+        .catch(() => caches.match(OFFLINE_URL, { ignoreVary: true }))
     );
     return;
   }
 
   // Same-origin assets (hashed filenames) — cache first, then network
   event.respondWith(
-    caches.match(event.request).then(cached => {
+    // ignoreVary: servers may send `Vary: Origin`; the page's module/CSS requests
+    // carry an Origin header the pre-cached copies don't, so without this the
+    // lookup misses and the app loads unstyled offline. Asset names are hashed.
+    caches.match(event.request, { ignoreVary: true }).then(cached => {
       if (cached) return cached;
       return fetch(event.request).then(response => {
         if (response.ok) {
@@ -71,6 +98,6 @@ self.addEventListener('fetch', event => {
         }
         return response;
       });
-    }).catch(() => caches.match(OFFLINE_URL))
+    }).catch(() => new Response('', { status: 504, statusText: 'Offline and not cached' }))
   );
 });
