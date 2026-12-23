@@ -57,6 +57,7 @@ urlpatterns = [
     path('attendance/anomalies/', views.attendance_anomalies, name='attendance-anomalies'),
     path('attendance/anomalies/<int:anomaly_id>/review/', views.attendance_anomaly_review, name='attendance-anomaly-review'),
     path('attendance/manual/', views.attendance_manual, name='attendance-manual'),
+    path('attendance/manual/check/', views.attendance_manual_check, name='attendance-manual-check'),
     path('attendance/employee/<int:employee_id>/', views.attendance_employee, name='attendance-employee'),
     path('attendance/generate-qr/<int:employee_id>/', views.attendance_generate_qr, name='attendance-generate-qr'),
     path('attendance/tardiness/', views.attendance_tardiness, name='attendance-tardiness'),

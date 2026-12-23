@@ -1570,6 +1570,115 @@ def attendance_manual(request):
     return Response(AttendanceRecordSerializer(record).data, status=status.HTTP_201_CREATED)
 
 
+@api_view(['POST'])
+@permission_classes([IsSuperAdmin])
+def attendance_manual_check(request):
+    """
+    POST /api/attendance/manual/check/
+    Body (JSON): { date: "YYYY-MM-DD",
+                   entries: [{ employee_id, scan_type, time: "HH:MM" }, ...] }
+
+    Read-only pre-flight for batch Manual Entry. For each entry reports what
+    attendance_manual would do and whether it makes sense, using the same
+    "one arrival + one departure per day" rule. Writes nothing.
+
+    status per entry:
+      ready      — will be created
+      overwrite  — same-category record exists that day (needs confirm_overwrite)
+      blocked    — invalid (out before in, time in the future, unknown employee…)
+    `notes` holds non-blocking remarks (out with no in, duty mismatch).
+    """
+    from datetime import datetime as _dt
+
+    date_str = request.data.get('date')
+    entries = request.data.get('entries') or []
+    if not isinstance(entries, list) or not entries:
+        return Response({'error': 'entries must be a non-empty list.'}, status=status.HTTP_400_BAD_REQUEST)
+    if len(entries) > 200:
+        return Response({'error': 'At most 200 entries per batch.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        day = _dt.strptime(str(date_str), '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return Response({'error': 'date must be YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    tz = timezone.get_current_timezone()
+    day_start = timezone.make_aware(_dt(day.year, day.month, day.day), tz)
+    day_end = day_start + timezone.timedelta(days=1)
+    now = timezone.now()
+    valid_types = {c[0] for c in AttendanceRecord.SCAN_TYPE_CHOICES}
+
+    emp_ids = {str(e.get('employee_id')) for e in entries}
+    employees = {str(e.id): e for e in Employee.objects.filter(id__in=[i for i in emp_ids if i.isdigit()])}
+    existing = {}
+    for r in AttendanceRecord.objects.filter(
+        employee_id__in=[e.id for e in employees.values()],
+        timestamp__gte=day_start, timestamp__lt=day_end,
+    ).order_by('timestamp'):
+        cat = 'in' if r.scan_type.endswith('_ARRIVAL') else 'out'
+        existing.setdefault(str(r.employee_id), {})[cat] = r
+
+    def fmt(ts):
+        return timezone.localtime(ts).strftime('%I:%M %p').lstrip('0')
+
+    _SCAN_LABEL = {'AM_ARRIVAL': 'AM In', 'AM_DEPARTURE': 'AM Out', 'PM_ARRIVAL': 'PM In', 'PM_DEPARTURE': 'PM Out'}
+
+    # Parse every entry first so in/out pairs inside the batch can be compared.
+    parsed = []
+    batch_times = {}  # (emp_id, 'in'|'out') -> datetime
+    for idx, e in enumerate(entries):
+        emp_id = str(e.get('employee_id'))
+        scan_type = e.get('scan_type')
+        ts = None
+        try:
+            hh, mm = str(e.get('time') or '').split(':')[:2]
+            ts = day_start.replace(hour=int(hh), minute=int(mm))
+        except (ValueError, TypeError):
+            pass
+        cat = 'in' if str(scan_type).endswith('_ARRIVAL') else 'out'
+        parsed.append((idx, emp_id, scan_type, ts, cat))
+        if ts is not None:
+            batch_times[(emp_id, cat)] = ts
+
+    results = []
+    for idx, emp_id, scan_type, ts, cat in parsed:
+        res = {'index': idx, 'employee_id': emp_id, 'status': 'ready', 'message': '', 'notes': [], 'existing': None}
+        emp = employees.get(emp_id)
+        if not emp:
+            res.update(status='blocked', message='Employee not found.')
+        elif scan_type not in valid_types:
+            res.update(status='blocked', message='Unknown scan type.')
+        elif ts is None:
+            res.update(status='blocked', message='Enter a time.')
+        elif ts > now:
+            res.update(status='blocked', message=f'{fmt(ts)} is later than the current time.')
+        else:
+            ex = existing.get(emp_id, {})
+            same = ex.get(cat)
+            if same:
+                res['existing'] = {'scan_type': same.scan_type, 'time': fmt(same.timestamp), 'source': same.source}
+                res.update(status='overwrite',
+                           message=f"Already {'logged in' if cat == 'in' else 'logged out'} at {fmt(same.timestamp)} "
+                                   f"({_SCAN_LABEL.get(same.scan_type, same.scan_type)}).")
+            # The other half of the day: from this batch if present, else what's recorded.
+            other_cat = 'out' if cat == 'in' else 'in'
+            other_ts = batch_times.get((emp_id, other_cat))
+            if other_ts is None and ex.get(other_cat):
+                other_ts = ex[other_cat].timestamp
+            if other_ts is not None:
+                in_ts, out_ts = (ts, other_ts) if cat == 'in' else (other_ts, ts)
+                if out_ts <= in_ts:
+                    res.update(status='blocked',
+                               message=f'Out time ({fmt(out_ts)}) must be after In time ({fmt(in_ts)}).')
+            elif cat == 'out':
+                res['notes'].append('No In recorded for this day.')
+            is_am = str(scan_type).startswith('AM')
+            if (emp.duty == 'AM' and not is_am) or (emp.duty == 'PM' and is_am):
+                res['notes'].append(f'{emp.duty} duty, recorded as {"AM" if is_am else "PM"}.')
+        results.append(res)
+
+    return Response({'date': day.isoformat(), 'results': results})
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def attendance_tardiness(request):

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ChevronDown, ChevronUp, Calendar, Eye, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, X } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 const PH_TZ = 'Asia/Manila';
@@ -12,7 +12,7 @@ const SCAN_TYPE_LABELS = {
 function fmtTimePHT(iso) {
   if (!iso) return '--';
   return new Date(iso).toLocaleTimeString('en-PH', {
-    timeZone: PH_TZ, hour: '2-digit', minute: '2-digit', hour12: true,
+    timeZone: PH_TZ, hour: 'numeric', minute: '2-digit', hour12: true,
   });
 }
 
@@ -37,7 +37,6 @@ export default function LiveAttendanceHistory({ period, selectedDate }) {
   const [loading, setLoading] = useState(false);
   const [expandedEmployee, setExpandedEmployee] = useState(null);
   const [proofModal, setProofModal] = useState({ isOpen: false, imageUrl: null, adminNotes: null });
-  const [expanded, setExpanded] = useState(true);
 
   useEffect(() => {
     const { start, end } = getDateRange(period, selectedDate);
@@ -64,45 +63,23 @@ export default function LiveAttendanceHistory({ period, selectedDate }) {
     return m;
   };
 
-  const th = { padding: '10px 16px', textAlign: 'left', fontWeight: 700, fontSize: 12, color: '#64748b' };
-  const td = { padding: '10px 16px', color: '#334155', verticalAlign: 'middle' };
+  const label = period === 'day' ? null : { week: 'last 7 days', month: 'last 30 days', year: 'last 12 months' }[period];
 
   return (
-    <div className="card" style={{ marginBottom: 24 }}>
-      <div 
-        onClick={() => setExpanded(!expanded)}
-        style={{ padding: '16px 20px', borderBottom: expanded ? '1px solid #e2e8f0' : 'none', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
-      >
-        <Calendar size={18} color="#6366f1" />
-        <span style={{ fontWeight: 700, fontSize: 15, color: '#0f172a' }}>Attendance History</span>
-        <span style={{ fontSize: 12, color: '#94a3b8', marginLeft: 4 }}>
-          {period === 'day' ? `for ${fmtDateLabel(selectedDate)}` :
-           period === 'week' ? '— last 7 days' :
-           period === 'month' ? '— last 30 days' : '— rolling 12 months'}
-        </span>
-        <span style={{ marginLeft: 'auto', fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 12 }}>
-          {Object.keys(byEmployee).length} employee(s) · {records.length} scans
-          <ChevronDown size={20} color="#64748b" style={{ transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s' }} />
-        </span>
-      </div>
-
-      {expanded && (
-        loading ? (
-        <div style={{ padding: 32, textAlign: 'center', color: '#94a3b8' }}>Loading...</div>
+    <div>
+      {loading ? (
+        <div className="la-empty">Loading records…</div>
       ) : records.length === 0 ? (
-        <div style={{ padding: 32, textAlign: 'center', color: '#94a3b8' }}>No records found for this period.</div>
+        <div className="la-empty">No scans recorded {period === 'day' ? `on ${fmtDateLabel(selectedDate)}` : `in the ${label}`}.</div>
       ) : (
-        <div style={{ overflowX: 'auto', maxHeight: 500, overflowY: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <div className="la-table-wrap">
+          <table className="la-table">
             <thead>
-              <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0' }}>
-                <th style={th}>Employee</th>
-                <th style={{ ...th, textAlign: 'center' }}>Scans</th>
-                <th style={{ ...th, textAlign: 'center' }}>AM In</th>
-                <th style={{ ...th, textAlign: 'center' }}>AM Out</th>
-                <th style={{ ...th, textAlign: 'center' }}>PM In</th>
-                <th style={{ ...th, textAlign: 'center' }}>PM Out</th>
-                {period === 'day' && <th style={{ ...th, textAlign: 'center' }}>Details</th>}
+              <tr>
+                <th className="col-emp">Employee <span style={{ fontWeight: 400 }}>· {Object.keys(byEmployee).length}</span></th>
+                {['AM in', 'AM out', 'PM in', 'PM out'].map(h => <th key={h}>{period === 'day' ? h : `${h} scans`}</th>)}
+                <th className="r">Scans</th>
+                {period === 'day' && <th className="r"><span className="sr-only">Details</span></th>}
               </tr>
             </thead>
             <tbody>
@@ -111,57 +88,50 @@ export default function LiveAttendanceHistory({ period, selectedDate }) {
                 const isExpanded = expandedEmployee === eid;
                 return (
                   <React.Fragment key={eid}>
-                    <tr style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={td}><span style={{ fontWeight: 600, color: '#1e293b' }}>{name}</span></td>
-                      <td style={{ ...td, textAlign: 'center' }}>
-                        <span style={{ background: '#eff6ff', color: '#1d4ed8', borderRadius: 12, padding: '2px 10px', fontWeight: 700, fontSize: 12 }}>{scans.length}</span>
-                      </td>
+                    <tr className="la-row">
+                      <td><span className="la-emp">{name}</span></td>
                       {['AM_ARRIVAL', 'AM_DEPARTURE', 'PM_ARRIVAL', 'PM_DEPARTURE'].map(st => (
-                        <td key={st} style={{ ...td, textAlign: 'center' }}>
+                        <td key={st} className="num">
                           {period === 'day'
-                            ? <span style={{ color: dayLog[st] ? '#1e293b' : '#cbd5e1', fontWeight: dayLog[st] ? 600 : 400 }}>{dayLog[st] ? fmtTimePHT(dayLog[st].timestamp) : '--'}</span>
-                            : <span style={{ color: '#64748b', fontSize: 12 }}>{scans.filter(s => s.scan_type === st).length || '--'}</span>}
+                            ? (dayLog[st] ? <span className="la-time">{fmtTimePHT(dayLog[st].timestamp)}</span> : <span className="dash">—</span>)
+                            : (scans.filter(s => s.scan_type === st).length || <span className="dash">—</span>)}
                         </td>
                       ))}
+                      <td className="r num">{scans.length}</td>
                       {period === 'day' && (
-                        <td style={{ ...td, textAlign: 'center' }}>
-                          <button onClick={() => setExpandedEmployee(isExpanded ? null : eid)}
-                            style={{ background: 'none', border: '1px solid #e2e8f0', borderRadius: 6, cursor: 'pointer', padding: '4px 10px', fontSize: 12, color: '#6366f1', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            {isExpanded ? <><ChevronUp size={14} /> Hide</> : <><ChevronDown size={14} /> Full log</>}
+                        <td className="r">
+                          <button type="button" className="la-btn la-btn-sm" aria-expanded={isExpanded} onClick={() => setExpandedEmployee(isExpanded ? null : eid)}>
+                            {isExpanded ? <><ChevronUp size={14} aria-hidden="true" /> Hide log</> : <><ChevronDown size={14} aria-hidden="true" /> Full log</>}
                           </button>
                         </td>
                       )}
                     </tr>
                     {isExpanded && period === 'day' && (
-                      <tr key={`${eid}-exp`}>
-                        <td colSpan={7} style={{ padding: '0 0 0 32px', background: '#f8fafc' }}>
-                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, margin: '8px 0' }}>
+                      <tr className="la-subrow">
+                        <td colSpan={7} style={{ padding: '4px 16px 12px 32px' }}>
+                          <table className="la-table" style={{ fontSize: 13 }}>
                             <thead>
-                              <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
-                                <th style={{ ...th, fontSize: 11 }}>Scan Type</th>
-                                <th style={{ ...th, fontSize: 11, textAlign: 'center' }}>Time (PHT)</th>
-                                <th style={{ ...th, fontSize: 11, textAlign: 'center' }}>Source</th>
-                                <th style={{ ...th, fontSize: 11 }}>Scanned By</th>
+                              <tr>
+                                <th style={{ position: 'static', background: 'transparent' }}>Scan</th>
+                                <th style={{ position: 'static', background: 'transparent' }}>Time</th>
+                                <th style={{ position: 'static', background: 'transparent' }}>Source</th>
+                                <th style={{ position: 'static', background: 'transparent' }}>Scanned by</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {scans.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp)).map(s => (
-                                <tr key={s.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                                  <td style={td}>{SCAN_TYPE_LABELS[s.scan_type] || s.scan_type}</td>
-                                  <td style={{ ...td, textAlign: 'center', fontWeight: 600 }}>{fmtTimePHT(s.timestamp)}</td>
-                                  <td style={{ ...td, textAlign: 'center', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                                    <span style={{ padding: '2px 8px', borderRadius: 10, fontSize: 10, fontWeight: 700, background: s.source === 'MANUAL' ? '#ede9fe' : '#dcfce7', color: s.source === 'MANUAL' ? '#5b21b6' : '#166534' }}>{s.source}</span>
-                                    {s.source === 'MANUAL' && (
-                                      <button
-                                        onClick={() => s.proof_image ? setProofModal({ isOpen: true, imageUrl: s.proof_image, adminNotes: s.admin_notes }) : alert('No proof image available.')}
-                                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6366f1', padding: 0, display: 'flex' }}
-                                        title={s.proof_image ? "View Proof" : "No image"}
-                                      >
-                                        <Eye size={14} />
+                              {[...scans].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp)).map(s => (
+                                <tr key={s.id}>
+                                  <td style={{ background: 'transparent' }}>{SCAN_TYPE_LABELS[s.scan_type] || s.scan_type}</td>
+                                  <td style={{ background: 'transparent' }} className="la-time">{fmtTimePHT(s.timestamp)}</td>
+                                  <td style={{ background: 'transparent' }}>
+                                    {s.source === 'MANUAL' ? (
+                                      <button type="button" className="la-proof"
+                                        onClick={() => s.proof_image ? setProofModal({ isOpen: true, imageUrl: s.proof_image, adminNotes: s.admin_notes }) : alert('No proof image available.')}>
+                                        <Eye size={12} aria-hidden="true" /> Manual, view photo
                                       </button>
-                                    )}
+                                    ) : 'QR scan'}
                                   </td>
-                                  <td style={td}>{s.scanned_by_name || '--'}</td>
+                                  <td style={{ background: 'transparent' }}>{s.scanned_by_name || <span className="dash">—</span>}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -175,7 +145,6 @@ export default function LiveAttendanceHistory({ period, selectedDate }) {
             </tbody>
           </table>
         </div>
-      )
       )}
 
       {/* Proof Modal */}

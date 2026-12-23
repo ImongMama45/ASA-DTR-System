@@ -1,5 +1,6 @@
 import { useState, useEffect, Fragment } from 'react';
-import { Users, ChevronLeft, ChevronRight, RefreshCw, ChevronDown, ChevronUp, Sun, Moon, Calendar, Info, Clock, UserX } from 'lucide-react';
+import { Users, ChevronLeft, ChevronRight, RefreshCw, ChevronDown, ChevronUp, Sun, Moon, Calendar, Clock, UserX } from 'lucide-react';
+import LaCard from './LaCard';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 const PH_TZ = 'Asia/Manila';
@@ -104,106 +105,66 @@ export default function TardinessStatusCard() {
   const amDuty = data.filter(e => e.duty === 'AM');
   const pmDuty = data.filter(e => e.duty === 'PM');
 
-  const renderScheduleTable = (list, title, icon, timeLabel) => {
-    const isAbsences = activeTab === 'absences';
+  const detailBtn = (empId, open) => (
+    <button type="button" className="la-btn la-btn-sm" aria-expanded={open} onClick={() => toggleDetail(empId)}>
+      {open ? 'Hide' : 'Days'} {open ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+    </button>
+  );
+  const levelTag = (cfg) => (
+    <span className={`la-tag ${cfg.label === 'Good' ? 'la-tag--in' : cfg.label === 'Warning' ? 'la-tag--late' : 'la-tag--bad'}`}>{cfg.label}</span>
+  );
+  const todayTag = (status) => {
+    if (status === 'ontime') return <span className="la-tag la-tag--in">On time</span>;
+    if (status === 'late') return <span className="la-tag la-tag--late">Late</span>;
+    if (status === 'absent') return <span className="la-tag la-tag--bad">Absent</span>;
+    return <span className="dash">—</span>;
+  };
 
+  const renderScheduleTable = (list, title, Icon, timeLabel) => {
+    const isAbsences = activeTab === 'absences';
     return (
-      <div style={{ flex: 1, minWidth: 290, background: '#fff', borderRadius: 8, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
-        {/* Sub-header */}
-        <div style={{
-          padding: '8px 12px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0',
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, color: '#334155'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {icon}
-            <span>{title}</span>
-            <span style={{ fontSize: 10, background: '#e2e8f0', color: '#475569', padding: '1px 6px', borderRadius: 8, fontWeight: 600 }}>{timeLabel}</span>
+      <div className="la-sched">
+        <div className="la-sched-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Icon size={15} aria-hidden="true" style={{ color: 'var(--la-navy)' }} />
+            <strong>{title}</strong>
+            <span>starts {timeLabel}</span>
           </div>
-          <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
-            {list.length} employee{list.length !== 1 ? 's' : ''}
-          </span>
+          <span>{list.length} {list.length === 1 ? 'person' : 'people'}</span>
         </div>
 
         {list.length === 0 ? (
-          <div style={{ padding: 16, textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>No employees in this duty schedule.</div>
+          <div className="la-empty" style={{ padding: 20, fontSize: 13 }}>No one on this duty.</div>
         ) : (
-          <div style={{ maxHeight: 280, overflowY: 'auto', overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+          <div className="la-table-wrap">
+            <table className="la-table">
               <thead>
-                <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #e2e8f0' }}>
-                  <th style={th}>Employee</th>
-                  {isAbsences ? (
-                    <th style={{ ...th, textAlign: 'center' }}>Absences</th>
-                  ) : (
-                    <>
-                      <th style={{ ...th, textAlign: 'center' }}>Lates</th>
-                      <th style={{ ...th, textAlign: 'center' }}>Total</th>
-                    </>
-                  )}
-                  <th style={{ ...th, textAlign: 'center' }}>Status</th>
-                  <th style={{ ...th, textAlign: 'center' }}>Details</th>
+                <tr>
+                  <th>Employee</th>
+                  {isAbsences ? <th className="r">Absences</th> : <><th className="r">Lates</th><th className="r">Minutes</th></>}
+                  <th>{isAbsences ? 'Standing' : 'Today'}</th>
+                  <th className="r"><span className="sr-only">Details</span></th>
                 </tr>
               </thead>
               <tbody>
                 {list.map(e => {
-                  const isDetailOpen = !!expandedDetailsMap[e.employee_id];
-                  const dCfg = DAILY_STATUS_CONFIG[e.daily_status] || DAILY_STATUS_CONFIG.blank;
-
+                  const open = !!expandedDetailsMap[e.employee_id];
                   if (isAbsences) {
-                    const sCfg = absentStatusCfg(e.absent_count ?? 0);
-                    const hasAbsences = (e.absent_count ?? 0) > 0;
-
+                    const n = e.absent_count ?? 0;
                     return (
                       <Fragment key={e.employee_id}>
-                        <tr style={{ borderBottom: '1px solid #f1f5f9' }} className="tardiness-row">
-                          <td style={td}>
-                            <span style={{ fontWeight: 600, color: '#1e293b' }}>{e.name}</span>
-                          </td>
-                          <td style={{ ...td, textAlign: 'center', fontWeight: 700, color: (e.absent_count ?? 0) > 0 ? '#dc2626' : '#64748b' }}>
-                            {e.absent_count ?? 0}
-                          </td>
-                          <td style={{ ...td, textAlign: 'center' }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 10, background: sCfg.bg, color: sCfg.color, fontSize: 11, fontWeight: 700 }}>
-                              {sCfg.dot !== 'transparent' && (
-                                <span style={{ width: 6, height: 6, borderRadius: '50%', background: sCfg.dot, display: 'inline-block' }} />
-                              )}
-                              {sCfg.label}
-                            </span>
-                          </td>
-                          <td style={{ ...td, textAlign: 'center' }}>
-                            {hasAbsences ? (
-                              <button
-                                onClick={() => toggleDetail(e.employee_id)}
-                                style={{
-                                  background: isDetailOpen ? '#fef2f2' : '#f8fafc',
-                                  border: `1px solid ${isDetailOpen ? '#fca5a5' : '#cbd5e1'}`,
-                                  color: isDetailOpen ? '#991b1b' : '#475569',
-                                  borderRadius: 6, padding: '2px 6px', fontSize: 10, fontWeight: 700,
-                                  cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 3, transition: 'all 0.15s'
-                                }}
-                              >
-                                Details {isDetailOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                              </button>
-                            ) : (
-                              <span style={{ color: '#cbd5e1', fontSize: 11 }}>—</span>
-                            )}
-                          </td>
+                        <tr className="la-row">
+                          <td className="la-emp">{e.name}</td>
+                          <td className="r num" style={{ fontWeight: 700, color: n > 0 ? 'var(--la-bad)' : 'var(--la-muted)' }}>{n}</td>
+                          <td>{levelTag(absentStatusCfg(n))}</td>
+                          <td className="r">{n > 0 ? detailBtn(e.employee_id, open) : null}</td>
                         </tr>
-                        {isDetailOpen && hasAbsences && (
-                          <tr style={{ background: '#fef2f2' }}>
-                            <td colSpan={4} style={{ padding: '8px 12px', fontSize: 11, borderBottom: '1px solid #fecaca' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#991b1b', marginBottom: 4 }}>
-                                <UserX size={13} color="#ef4444" /> Absent Days:
-                              </div>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 18 }}>
-                                {(e.absent_details ?? []).map((dateStr, idx) => (
-                                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#7f1d1d' }}>
-                                    <Calendar size={12} color="#ef4444" />
-                                    <span><strong>{dateStr}</strong></span>
-                                    <span style={{ color: '#991b1b', background: '#fee2e2', border: '1px solid #fecaca', padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 600 }}>
-                                      No arrival scan
-                                    </span>
-                                  </div>
+                        {open && n > 0 && (
+                          <tr className="la-subrow">
+                            <td colSpan={4}>
+                              <div className="la-detail">
+                                {(e.absent_details ?? []).map((d, i) => (
+                                  <div key={i} className="la-detail-line"><Calendar size={12} aria-hidden="true" /><strong>{d}</strong><span style={{ color: 'var(--la-muted)' }}>no arrival scan</span></div>
                                 ))}
                               </div>
                             </td>
@@ -212,72 +173,30 @@ export default function TardinessStatusCard() {
                       </Fragment>
                     );
                   }
-
-                  // --- Lates tab ---
-                  const sCfg = lateStatusCfg(e.late_count ?? 0);
                   const hasLates = (e.late_count ?? 0) > 0 || (e.late_details && e.late_details.length > 0);
-
                   return (
                     <Fragment key={e.employee_id}>
-                      <tr style={{ borderBottom: '1px solid #f1f5f9' }} className="tardiness-row">
-                        <td style={td}>
-                          <span style={{ fontWeight: 600, color: '#1e293b' }}>{e.name}</span>
-                        </td>
-                        <td style={{ ...td, textAlign: 'center', fontWeight: 700, color: e.late_count > 0 ? '#dc2626' : '#64748b' }}>
-                          {e.late_count}
-                        </td>
-                        <td style={{ ...td, textAlign: 'center', color: '#64748b', fontSize: 11 }}>
-                          {e.minutes_late_total > 0 ? `${e.minutes_late_total}m` : '--'}
-                        </td>
-                        <td style={{ ...td, textAlign: 'center' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 10, background: dCfg.bg, color: dCfg.color, fontSize: 11, fontWeight: 700 }}>
-                            {dCfg.dot !== 'transparent' && (
-                              <span style={{ width: 6, height: 6, borderRadius: '50%', background: dCfg.dot, display: 'inline-block' }} />
-                            )}
-                            {dCfg.label}
-                          </span>
-                        </td>
-                        <td style={{ ...td, textAlign: 'center' }}>
-                          {hasLates ? (
-                            <button
-                              onClick={() => toggleDetail(e.employee_id)}
-                              style={{
-                                background: isDetailOpen ? '#fff7ed' : '#f8fafc',
-                                border: `1px solid ${isDetailOpen ? '#fdba74' : '#cbd5e1'}`,
-                                color: isDetailOpen ? '#c2410c' : '#475569',
-                                borderRadius: 6, padding: '2px 6px', fontSize: 10, fontWeight: 700,
-                                cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 3, transition: 'all 0.15s'
-                              }}
-                            >
-                              Details {isDetailOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                            </button>
-                          ) : (
-                            <span style={{ color: '#cbd5e1', fontSize: 11 }}>—</span>
-                          )}
-                        </td>
+                      <tr className="la-row">
+                        <td className="la-emp">{e.name}</td>
+                        <td className="r num" style={{ fontWeight: 700, color: e.late_count > 0 ? 'var(--la-late)' : 'var(--la-muted)' }}>{e.late_count}</td>
+                        <td className="r num" style={{ color: 'var(--la-muted)' }}>{e.minutes_late_total > 0 ? e.minutes_late_total : <span className="dash">—</span>}</td>
+                        <td>{todayTag(e.daily_status)}</td>
+                        <td className="r">{hasLates ? detailBtn(e.employee_id, open) : null}</td>
                       </tr>
-                      {isDetailOpen && hasLates && (
-                        <tr style={{ background: '#fffbeb' }}>
-                          <td colSpan={5} style={{ padding: '8px 12px', fontSize: 11, borderBottom: '1px solid #fef3c7' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#b45309', marginBottom: 4 }}>
-                              <Info size={13} color="#d97706" /> Late Arrival Logs:
-                            </div>
+                      {open && hasLates && (
+                        <tr className="la-subrow">
+                          <td colSpan={5}>
                             {e.late_details && e.late_details.length > 0 ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 18 }}>
-                                {e.late_details.map((d, idx) => (
-                                  <div key={d.id || idx} style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#78350f' }}>
-                                    <Calendar size={12} color="#d97706" />
-                                    <span><strong>{d.date}</strong> at <strong>{d.time}</strong></span>
-                                    <span style={{ color: '#92400e', background: '#fef3c7', border: '1px solid #fde68a', padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 600 }}>
-                                      {d.reason}
-                                    </span>
+                              <div className="la-detail">
+                                {e.late_details.map((d, i) => (
+                                  <div key={d.id || i} className="la-detail-line">
+                                    <Calendar size={12} aria-hidden="true" /><strong>{d.date}</strong> at <strong>{d.time}</strong>
+                                    <span className="la-tag la-tag--late no-dot">{d.reason}</span>
                                   </div>
                                 ))}
                               </div>
                             ) : (
-                              <div style={{ marginLeft: 18, color: '#92400e', fontStyle: 'italic' }}>
-                                {e.late_count} late arrival(s) recorded for this cutoff.
-                              </div>
+                              <div className="la-detail" style={{ color: 'var(--la-muted)' }}>{e.late_count} late arrival(s) recorded for this cutoff.</div>
                             )}
                           </td>
                         </tr>
@@ -294,123 +213,38 @@ export default function TardinessStatusCard() {
   };
 
   return (
-    <div className="card" style={{ marginBottom: 20, padding: 0, overflow: 'hidden' }}>
-      {/* Header */}
-      <div
-        onClick={() => setExpanded(!expanded)}
-        style={{
-          padding: '12px 16px',
-          background: 'linear-gradient(135deg, #1e293b, #334155)',
-          color: '#fff',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          cursor: 'pointer',
-          userSelect: 'none',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <Users size={16} color="#818cf8" />
-          <span style={{ fontWeight: 700, fontSize: 14 }}>Tardiness Status</span>
-          <span style={{ fontSize: 11, opacity: 0.75 }}>— {cutoffLabel(period.year, period.month, period.cutoff)}</span>
-
-          {/* Quick summary status dots */}
-          <div style={{ display: 'flex', gap: 6, marginLeft: 8 }} onClick={e => e.stopPropagation()}>
-            {Object.entries(DAILY_STATUS_CONFIG).map(([s, cfg]) => {
-              if (s === 'blank') return null;
-              return (
-                <span key={s} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 8px', borderRadius: 10, background: 'rgba(255,255,255,0.1)', color: '#f8fafc', fontSize: 11, fontWeight: 600 }}>
-                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: cfg.dot, display: 'inline-block' }} />
-                  {counts[s]}
-                </span>
-              );
-            })}
+    <LaCard
+      id="la-tardy" icon={Users} title="Tardiness and absences"
+      sub={`Today: ${counts.ontime} on time, ${counts.late} late, ${counts.absent} absent`}
+      open={expanded} onToggle={() => setExpanded(!expanded)}
+      actions={
+        <>
+          <div className="la-cutoff" role="group" aria-label="Cutoff period">
+            <button type="button" className="la-icon-btn" aria-label="Previous cutoff" onClick={() => setPeriod(prevCutoff(period.year, period.month, period.cutoff))}><ChevronLeft size={16} /></button>
+            <span className="la-cutoff-label">{cutoffLabel(period.year, period.month, period.cutoff)}{isCurrent ? ', current' : ''}</span>
+            <button type="button" className="la-icon-btn" aria-label="Next cutoff" onClick={goNext} disabled={isCurrent}><ChevronRight size={16} /></button>
           </div>
+          <button type="button" className="la-icon-btn" aria-label="Refresh" title="Refresh" onClick={() => fetchData(period)}><RefreshCw size={15} /></button>
+        </>
+      }
+    >
+      <div className="la-card-body">
+        <div className="la-seg" role="tablist" aria-label="Show" style={{ marginBottom: 14 }}>
+          <button type="button" role="tab" aria-selected={activeTab === 'lates'} onClick={() => setActiveTab('lates')}><Clock size={14} aria-hidden="true" /> Lates</button>
+          <button type="button" role="tab" aria-selected={activeTab === 'absences'} onClick={() => setActiveTab('absences')}><UserX size={14} aria-hidden="true" /> Absences</button>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} onClick={e => e.stopPropagation()}>
-          <button
-            onClick={() => fetchData(period)}
-            title="Refresh"
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8', display: 'flex', alignItems: 'center', padding: 2 }}
-          >
-            <RefreshCw size={13} />
-          </button>
-          <div onClick={() => setExpanded(!expanded)} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
-            <ChevronDown size={18} style={{ transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s', color: '#cbd5e1' }} />
+        {loading ? (
+          <div className="la-empty">Loading this cutoff…</div>
+        ) : data.length === 0 ? (
+          <div className="la-empty">No records for this cutoff.</div>
+        ) : (
+          <div className="la-sched-grid">
+            {renderScheduleTable(amDuty, 'AM duty', Sun, '8:00 AM')}
+            {renderScheduleTable(pmDuty, 'PM duty', Moon, '1:00 PM')}
           </div>
-        </div>
+        )}
       </div>
-
-      {/* Body */}
-      {expanded && (
-        <div style={{ padding: 12, background: '#fafafa' }}>
-          {/* Cutoff Selector Bar */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, padding: '4px 8px', background: '#fff', borderRadius: 6, border: '1px solid #e2e8f0' }}>
-            <button
-              onClick={() => setPeriod(prevCutoff(period.year, period.month, period.cutoff))}
-              style={{ background: 'none', border: 'none', borderRadius: 4, cursor: 'pointer', padding: '2px 6px', display: 'flex', alignItems: 'center', color: '#64748b' }}>
-              <ChevronLeft size={14} /> <span style={{ fontSize: 11, marginLeft: 2 }}>Prev Cutoff</span>
-            </button>
-
-            <span style={{ fontSize: 11, color: '#334155', fontWeight: 700 }}>
-              {cutoffLabel(period.year, period.month, period.cutoff)}
-              {isCurrent && <span style={{ marginLeft: 6, fontSize: 9, background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 5px', fontWeight: 700 }}>CURRENT</span>}
-            </span>
-
-            <button
-              onClick={goNext}
-              disabled={isCurrent}
-              style={{ background: 'none', border: 'none', borderRadius: 4, cursor: isCurrent ? 'not-allowed' : 'pointer', padding: '2px 6px', display: 'flex', alignItems: 'center', color: isCurrent ? '#cbd5e1' : '#64748b', opacity: isCurrent ? 0.5 : 1 }}>
-              <span style={{ fontSize: 11, marginRight: 2 }}>Next Cutoff</span> <ChevronRight size={14} />
-            </button>
-          </div>
-
-          {/* Tab Selector */}
-          <div style={{ display: 'flex', gap: 4, marginBottom: 12, background: '#f1f5f9', borderRadius: 8, padding: 4 }}>
-            <button
-              onClick={() => setActiveTab('lates')}
-              style={{
-                flex: 1, padding: '6px 12px', fontSize: 12, fontWeight: 700, borderRadius: 6,
-                border: 'none', cursor: 'pointer', transition: 'all 0.15s',
-                background: activeTab === 'lates' ? '#fff' : 'transparent',
-                color: activeTab === 'lates' ? '#f97316' : '#64748b',
-                boxShadow: activeTab === 'lates' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-              }}
-            >
-              <Clock size={13} /> Tardiness (Lates)
-            </button>
-            <button
-              onClick={() => setActiveTab('absences')}
-              style={{
-                flex: 1, padding: '6px 12px', fontSize: 12, fontWeight: 700, borderRadius: 6,
-                border: 'none', cursor: 'pointer', transition: 'all 0.15s',
-                background: activeTab === 'absences' ? '#fff' : 'transparent',
-                color: activeTab === 'absences' ? '#ef4444' : '#64748b',
-                boxShadow: activeTab === 'absences' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-              }}
-            >
-              <UserX size={13} /> Absences
-            </button>
-          </div>
-
-          {loading ? (
-            <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>Loading records...</div>
-          ) : data.length === 0 ? (
-            <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>No data for this cutoff.</div>
-          ) : (
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              {renderScheduleTable(amDuty, 'AM Duty Schedule', <Sun size={14} color="#d97706" />, '8:00 AM')}
-              {renderScheduleTable(pmDuty, 'PM Duty Schedule', <Moon size={14} color="#2563eb" />, '1:00 PM')}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    </LaCard>
   );
 }
 
-const th = { padding: '6px 10px', textAlign: 'left', fontWeight: 700, fontSize: 11, color: '#64748b' };
-const td = { padding: '6px 10px', color: '#334155', verticalAlign: 'middle' };
