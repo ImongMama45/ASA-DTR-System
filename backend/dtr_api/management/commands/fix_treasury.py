@@ -6,7 +6,8 @@ Usage (run from Render Shell or local):
   # 1. Just inspect — shows all FUND_EDIT transactions + current balance breakdown
   python manage.py fix_treasury --inspect
 
-  # 2. Recalculate running_balance on every TreasuryTransaction (safe, no deletes)
+  # 2. Recalculate running_balance on every TreasuryTransaction (safe, no deletes;
+  #    migration 0030 already does this once on deploy)
   python manage.py fix_treasury --recalc-balances
 
   # 3. Delete specific FUND_EDIT_ADD transactions by their DB id (comma-separated)
@@ -193,62 +194,19 @@ class Command(BaseCommand):
     # ──────────────────────────────────────────────────────────────────────────
     def _recalc_balances(self):
         """
-        Walk all TreasuryTransactions in created_at order and rewrite
-        running_balance so that the Fund Logs panel shows correct historical
-        snapshots.
-
-        Balance formula (same as _current_total_budget + FundPayments):
-          running total starts at SUM(FundPayment.amount) at the point of the
-          FIRST transaction, then each transaction adjusts it.
-
-        NOTE: FundPayment records don't have timestamps that map perfectly
-        to the TreasuryTransaction timeline, so we treat the current
-        FundPayment sum as a fixed baseline and adjust from there.
+        Rewrite running_balance on every TreasuryTransaction so each Fund Log
+        card's previous balance equals the card before it. Works backwards
+        from today's balance; see dtr_api/treasury_ledger.py.
+        (Migration 0030 already ran this once on deploy.)
         """
+        from dtr_api.treasury_ledger import recalculate_running_balances
         self.stdout.write("\nRecalculating running_balance for all TreasuryTransactions…")
-
-        txs = list(TreasuryTransaction.objects.order_by("created_at", "pk"))
-        if not txs:
+        with transaction.atomic():
+            updated, total, opening, closing = recalculate_running_balances(TreasuryTransaction, FundPayment)
+        if not total:
             self.stdout.write(self.style.WARNING("No transactions found."))
             return
-
-        fp_total = FundPayment.objects.aggregate(total=Sum("amount"))["total"] or Decimal("0")
-
-        # Reconstruct the balance as of each transaction by replaying forwards.
-        # Start from 0 (the FundPayment contributions are already factored in
-        # through the live formula; recalc only affects the stored snapshot).
-        # We use the same formula as _current_total_budget() but replay the
-        # TreasuryTransaction ledger entries in order.
-        running = fp_total  # baseline: current SA contributions
-
-        # First pass: subtract all existing TreasuryTransaction effects so
-        # we get back to a "pre-all-transactions" starting point.
-        for tx in txs:
-            if tx.transaction_type == "DEPOSIT":
-                running -= tx.amount
-            elif tx.transaction_type == "WITHDRAWAL":
-                running += tx.amount
-            # FUND_EDIT_* rows do not move the balance (log only).
-
-        # running is now the estimated pre-transaction baseline.
-        self.stdout.write(f"  Estimated pre-transaction baseline: {_fmt(running)}")
-
-        # Second pass: replay forwards and update snapshots.
-        updated = 0
-        with transaction.atomic():
-            for tx in txs:
-                if tx.transaction_type == "DEPOSIT":
-                    running += tx.amount
-                elif tx.transaction_type == "WITHDRAWAL":
-                    running -= tx.amount
-                # FUND_EDIT_* rows do not move the balance (log only).
-
-                if tx.running_balance != running:
-                    tx.running_balance = running
-                    tx.save(update_fields=["running_balance"])
-                    updated += 1
-
+        self.stdout.write(f"  Opening balance (before the first log): {_fmt(opening)}")
         self.stdout.write(self.style.SUCCESS(
-            f"Done. Updated {updated} / {len(txs)} transaction(s). "
-            f"Final balance: {_fmt(running)}"
+            f"Done. Updated {updated} / {total} transaction(s). Final balance: {_fmt(closing)}"
         ))

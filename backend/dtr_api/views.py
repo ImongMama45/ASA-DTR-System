@@ -650,8 +650,13 @@ def _current_total_budget_breakdown():
     # every fund edit twice (the "adding too much" / phantom balance bug).
     # They are still returned below for display only.
     total = contributions + deposits - withdrawals
+    from .treasury_ledger import opening_balance
+    opening = opening_balance(TreasuryTransaction)
     return {
         'total_budget': str(total),
+        # Balance before the oldest Fund Log row (SA collections already in
+        # the fund then). Shown as the starting card at the end of the logs.
+        'opening_balance': str(opening if opening is not None else contributions),
         'sa_contributions': str(contributions),
         'deposits': str(deposits),
         'withdrawals': str(withdrawals),
@@ -788,25 +793,9 @@ def admin_clean_treasury(request):
                 )
             deleted_count, _ = fe_qs.delete()
 
-            # 2. Recalculate remaining running balances chronologically
-            txs = list(TreasuryTransaction.objects.order_by("created_at", "pk"))
-            fp_total = FundPayment.objects.aggregate(total=Sum("amount"))["total"] or Decimal("0")
-            
-            # The baseline is just the SA contributions (fp_total).
-            running = fp_total
-            
-            # Update forwards
-            updated = 0
-            for tx in txs:
-                if tx.transaction_type == TreasuryTransaction.TransactionType.DEPOSIT:
-                    running += tx.amount
-                elif tx.transaction_type == TreasuryTransaction.TransactionType.WITHDRAWAL:
-                    running -= tx.amount
-                    
-                if tx.running_balance != running:
-                    tx.running_balance = running
-                    tx.save(update_fields=["running_balance"])
-                    updated += 1
+            # 2. Recalculate remaining running balances so the history chains
+            from .treasury_ledger import recalculate_running_balances
+            updated, _total, _opening, running = recalculate_running_balances(TreasuryTransaction, FundPayment)
 
             return Response({
                 'message': 'Treasury cleaned successfully.',
