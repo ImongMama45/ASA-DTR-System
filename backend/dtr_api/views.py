@@ -2348,7 +2348,7 @@ def attendance_leaderboard(request):
     start_date = timezone.localtime(timezone.now()).date() - timedelta(days=30)
     start_datetime = timezone.make_aware(timezone.datetime.combine(start_date, timezone.datetime.min.time()))
     
-    logs = AttendanceRecord.objects.filter(timestamp__gte=start_datetime).select_related('employee')
+    logs = AttendanceRecord.objects.filter(timestamp__gte=start_datetime, employee__isnull=False).select_related('employee')
     
     present_counts = {}
     early_counts = {}

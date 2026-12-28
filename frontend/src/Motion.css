@@ -1,0 +1,126 @@
+/* ── Loading placeholders and motion ──────────────────────────────────────────
+   One place for everything that moves. Only opacity and transform are animated,
+   so it stays smooth on cheap phones. All movement is off when the device asks
+   for reduced motion, and when printing. */
+
+/* Placeholders */
+.skel { display: block; max-width: 100%; background: #e9edf2; position: relative; overflow: hidden; }
+.skel-dark { background: rgba(255, 255, 255, 0.16); }
+.skel-group { position: relative; width: 100%; }
+.skel-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.skel-person { display: flex; align-items: center; gap: 12px; }
+.skel-tr { display: grid; gap: 16px; align-items: center; border-bottom: 1px solid #eff2f5; }
+.skel-tr:last-child { border-bottom: none; }
+.skel-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid #eff2f5; }
+.skel-line:last-child { border-bottom: none; }
+.skel-chart { display: flex; align-items: flex-end; gap: 10px; }
+.skel-row:hover { background: none; }
+.md-cal.is-loading { opacity: 1; }
+.md-cal.is-loading .md-day { pointer-events: none; background: #eef1f5; border-color: transparent; }
+.md-cal.is-loading .md-day > * { visibility: hidden; }
+
+/* The amber line under the open tab */
+.pg-tabs { position: relative; }
+.pg-tabs .pg-tab[aria-selected="true"] { border-bottom-color: transparent; }
+.pg-tab-ink { position: absolute; left: 0; bottom: 0; height: 2px; width: 1px; background: var(--pg-amber, #e8a020); transform-origin: left; pointer-events: none; }
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  :root { --ease-out: cubic-bezier(0.22, 1, 0.36, 1); }
+
+  .skel::after {
+    content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.65), transparent);
+    animation: m-shimmer 1.5s ease-in-out infinite;
+  }
+  .skel-dark::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent); }
+  .md-cal.is-loading .md-day { animation: m-pulse 1.3s ease-in-out infinite; }
+
+  /* Pages: sections rise in one after another */
+  .app-main > :not(.db, .pg, .la-page),
+  :is(.db, .pg, .la-page) > :not(.pg-overlay, .modal-overlay, .la-modal-back, .st-light, .review-emp-block, [style*="fixed"]) {
+    animation: m-rise 0.42s var(--ease-out) backwards;
+  }
+  :is(.db, .pg, .la-page) > :nth-child(2) { animation-delay: 0.04s; }
+  :is(.db, .pg, .la-page) > :nth-child(3) { animation-delay: 0.08s; }
+  :is(.db, .pg, .la-page) > :nth-child(4) { animation-delay: 0.12s; }
+  :is(.db, .pg, .la-page) > :nth-child(5) { animation-delay: 0.16s; }
+  :is(.db, .pg, .la-page) > :nth-child(n+6) { animation-delay: 0.2s; }
+
+  /* Lists: the first rows follow each other, the rest come in together */
+  .pg-row:not(.skel-row), .st-item, .us-list > li, .db-online > li, .db-batch, .pg-rank > li, .db-rank > li, .md-events > li {
+    animation: m-rise 0.34s var(--ease-out) backwards;
+  }
+  .la-table tbody tr, .pg-table tbody tr, .ft tbody tr { animation: m-fade 0.3s ease-out backwards; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(2) { animation-delay: 0.025s; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(3) { animation-delay: 0.05s; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(4) { animation-delay: 0.075s; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(5) { animation-delay: 0.1s; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(6) { animation-delay: 0.125s; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(7) { animation-delay: 0.15s; }
+  :is(.pg-list, .st-grid, .us-list, .db-online, .pg-rank, .db-rank, .md-events, tbody) > :nth-child(n+8) { animation-delay: 0.175s; }
+
+  /* Bars and meters fill from the left */
+  .db-meter > span, .db-rank-bar, .pg-rank-bar, .st-meter > span, .db-seg, .la-presence-bar {
+    transform-origin: left; animation: m-fill 0.75s var(--ease-out) 0.12s backwards;
+  }
+  .db-meter > span, .st-meter > span, .pg-rank-bar, .db-rank-bar, .progress-fill { transition: width 0.45s var(--ease-out); }
+
+  /* Dialogs, side panels, menus, messages */
+  .pg-overlay, .modal-overlay, .la-modal-back, .st-light, .cm-overlay { animation: m-fade 0.18s ease-out; }
+  .pg-dialog, .modal-overlay > .modal-content, .la-modal, .st-light > img, .cm-box { animation: m-pop 0.26s var(--ease-out); }
+  .pg-panel { animation: m-panel 0.34s var(--ease-out); }
+  .pg-menu-list, .la-pop { transform-origin: top right; animation: m-menu 0.17s var(--ease-out); }
+  .toast-box { animation: m-toast 0.38s var(--ease-out); }
+  .pg .alert, .signin-alert { animation: m-rise 0.28s var(--ease-out); }
+
+  /* Fading copies left behind by closed dialogs and messages */
+  .ghost-out * { animation: none !important; }
+  .ghost-out .pg-overlay, .ghost-out .cm-overlay { animation: m-fade-out 0.16s ease-in forwards !important; }
+  .ghost-out .pg-dialog, .ghost-out .cm-box { animation: m-pop-out 0.16s ease-in forwards !important; }
+  .ghost-out .pg-panel { animation: m-panel-out 0.16s ease-in forwards !important; }
+  .ghost-out .toast-box { animation: m-toast-out 0.16s ease-in forwards !important; }
+
+  /* Things that open in place */
+  .la-card > [id$="-body"] { animation: m-rise 0.3s var(--ease-out); }
+  .pg-row.is-focus { animation: m-flash 1.1s ease-out; }
+  .pg-tab-ink { transition: transform 0.32s var(--ease-out); }
+
+  /* Buttons and links react to the press */
+  .btn, .pg .btn, .la-btn, .la-icon-btn, .pg-icon-btn, .pg-chip, .db-hero-btn, .db-btn-ghost, .ft-rbtn, .topbar-scan-btn, .topbar-signout-btn, .signin-submit, .la-seg button, .ss-nav button, .pg-tab, .wizard-step, .pg .wizard-step {
+    transition: background-color 0.16s, border-color 0.16s, color 0.16s, box-shadow 0.16s, opacity 0.16s, transform 0.16s var(--ease-out);
+  }
+  :is(.btn, .la-btn, .la-icon-btn, .pg-icon-btn, .pg-chip, .db-hero-btn, .db-btn-ghost, .ft-rbtn, .topbar-scan-btn, .topbar-signout-btn, .signin-submit):active:not(:disabled) { transform: scale(0.96); }
+  .form-input, .form-select, .la-input, .signin-input { transition: border-color 0.16s, box-shadow 0.16s, background-color 0.16s; }
+  .pg-row, .la-row > td, .md-day, .st-item { transition: background-color 0.16s, border-color 0.16s, box-shadow 0.2s; }
+  .st-thumb { overflow: hidden; }
+  .st-thumb img { transition: transform 0.4s var(--ease-out); }
+  .st-thumb:hover img { transform: scale(1.05); }
+
+  /* Sidebar */
+  .sidebar-nav-item { transition: background-color 0.2s, color 0.2s, transform 0.16s var(--ease-out); }
+  .sidebar-nav-item:active { transform: scale(0.98); }
+  .sidebar-nav-icon { transition: color 0.2s, transform 0.25s var(--ease-out); }
+  .sidebar-nav-item:hover .sidebar-nav-icon { transform: translateX(2px); }
+  .sidebar-mobile { animation: slideInLeft 0.3s var(--ease-out); }
+  .topbar-page-title { animation: m-fade 0.3s ease-out; }
+
+  /* Sign in */
+  .signin-brand, .signin-clock, .signin-form-wrap { animation: m-rise 0.55s var(--ease-out) backwards; }
+  .signin-clock { animation-delay: 0.08s; }
+  .signin-form-wrap { animation-delay: 0.14s; }
+}
+
+@keyframes m-shimmer { 60%, 100% { transform: translateX(100%); } }
+@keyframes m-pulse { 50% { opacity: 0.5; } }
+@keyframes m-fade { from { opacity: 0; } }
+@keyframes m-fade-out { to { opacity: 0; } }
+@keyframes m-rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes m-fill { from { transform: scaleX(0); } }
+@keyframes m-pop { from { opacity: 0; transform: translateY(10px) scale(0.96); } }
+@keyframes m-pop-out { to { opacity: 0; transform: scale(0.97); } }
+@keyframes m-panel { from { opacity: 0.4; transform: translateX(70px); } }
+@keyframes m-panel-out { to { opacity: 0; transform: translateX(50px); } }
+@keyframes m-menu { from { opacity: 0; transform: scale(0.94) translateY(-5px); } }
+@keyframes m-toast { from { opacity: 0; transform: translateX(40px); } }
+@keyframes m-toast-out { to { opacity: 0; transform: translateX(30px); } }
+@keyframes m-flash { from { background-color: #ffe3a3; } }

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SkelTable } from './Skeleton';
 import { Calendar, Search, Filter, Eye, X } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -217,7 +218,7 @@ export default function HistoricalAttendanceTable() {
 
       <div style={{ padding: 20 }}>
         {loading ? (
-          <div style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>Loading records...</div>
+          <SkelTable rows={6} cols={6} label="Loading records" />
         ) : dates.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#64748b', padding: 20 }}>No records found for this date range.</div>
         ) : (

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SkelTable } from './Skeleton';
 import { ChevronDown, ChevronUp, Eye, X } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -68,7 +69,7 @@ export default function LiveAttendanceHistory({ period, selectedDate }) {
   return (
     <div>
       {loading ? (
-        <div className="la-empty">Loading records…</div>
+        <SkelTable rows={7} cols={6} label="Loading records" />
       ) : records.length === 0 ? (
         <div className="la-empty">No scans recorded {period === 'day' ? `on ${fmtDateLabel(selectedDate)}` : `in the ${label}`}.</div>
       ) : (

@@ -1,4 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
+import CountUp from '../components/CountUp';
+import { Skel, SkelKpis, SkelLines } from '../components/Skeleton';
 import { useAuth } from '../contexts/AuthContext';
 import { getAllBatches, getAllEmployees } from '../db';
 import { fetchEmployeeAttendance } from '../hooks/useSync';
@@ -90,11 +92,13 @@ export default function MemberDashboard({ isOnline }) {
   const [fundsLoading, setFundsLoading] = useState(true);
   const [myBatches, setMyBatches] = useState([]);
   const [tardiness, setTardiness] = useState(null);
+  const [recordReady, setRecordReady] = useState(false); // lates and absences answered
+  const [monthReady, setMonthReady] = useState(false);   // this month's scans answered
   const [calMonth, setCalMonth] = useState(now.m);
   const [calYear, setCalYear] = useState(now.y);
   const [calDays, setCalDays] = useState({});
   const [monthDays, setMonthDays] = useState({}); // always the current month
-  const [loadingCal, setLoadingCal] = useState(false);
+  const [loadingCal, setLoadingCal] = useState(isOnline && !!myEmpId);
   const [selected, setSelected] = useState(todayKey);
   const [myEmp, setMyEmp] = useState(null); // local SA record (start / end dates)
 
@@ -128,14 +132,16 @@ export default function MemberDashboard({ isOnline }) {
     authFetch(`${API_BASE}/attendance/tardiness/?year=${now.y}&month=${now.m}&cutoff=${cutoff}&mine=1`)
       .then(r => (r.ok ? r.json() : []))
       .then(d => setTardiness(Array.isArray(d) && d.length ? d[0] : null))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setRecordReady(true));
   }, [isOnline, myEmpId]);
 
   // Current month scans: today's card and the cutoff numbers
   useEffect(() => {
     if (!isOnline || !myEmpId) return;
     fetchEmployeeAttendance(myEmpId, { month: now.m, year: now.y })
-      .then(recs => setMonthDays(groupByDay(recs))).catch(() => {});
+      .then(recs => setMonthDays(groupByDay(recs))).catch(() => {})
+      .finally(() => setMonthReady(true));
   }, [isOnline, myEmpId]);
 
   // Calendar month scans
@@ -201,6 +207,7 @@ export default function MemberDashboard({ isOnline }) {
   const thisCutoffFund = fundCells.find(c => c.m === now.m && c.c === cutoff);
 
   // ── Today ──
+  const loadingToday = isOnline && !(recordReady && monthReady);
   const today = monthDays[todayKey] || {};
   const todayLate = lateMinutes(today, duty, thresholds);
   const daily = tardiness?.daily_status;
@@ -279,14 +286,14 @@ export default function MemberDashboard({ isOnline }) {
         <div className="md-today">
           <div className="md-today-head">
             <span>Today</span>
-            <TodayBadge isOnline={isOnline} daily={daily} late={todayLate} today={today} />
+            {loadingToday ? <Skel dark w={96} h={20} r={10} /> : <TodayBadge isOnline={isOnline} daily={daily} late={todayLate} today={today} />}
           </div>
           <div className="md-punches">
             {['AM', 'PM'].map(s => (
               <div key={s} className={`md-punch${(duty === 'PM' ? 'PM' : 'AM') === s ? ' is-duty' : ''}`}>
                 <span className="md-punch-s">{s}</span>
-                <span><LogIn size={13} /> {fmtTime(today[`${s}_ARRIVAL`]?.timestamp) || '—'}</span>
-                <span><LogOut size={13} /> {fmtTime(today[`${s}_DEPARTURE`]?.timestamp) || '—'}</span>
+                <span><LogIn size={13} /> {loadingToday ? <Skel dark w={54} h={12} /> : fmtTime(today[`${s}_ARRIVAL`]?.timestamp) || '—'}</span>
+                <span><LogOut size={13} /> {loadingToday ? <Skel dark w={54} h={12} /> : fmtTime(today[`${s}_DEPARTURE`]?.timestamp) || '—'}</span>
               </div>
             ))}
           </div>
@@ -306,9 +313,10 @@ export default function MemberDashboard({ isOnline }) {
 
       {/* ── Cutoff KPIs ── */}
       <div className="db-kpis">
+        {loadingToday ? <SkelKpis /> : <>
         <div className="db-kpi">
           <span className="db-kpi-label"><UserCheck size={14} /> Days present</span>
-          <span className="db-kpi-value">{presentDays}{absentCount != null && <small className="md-of"> / {shiftsSoFar}</small>}</span>
+          <span className="db-kpi-value"><CountUp value={presentDays} />{absentCount != null && <small className="md-of"> / {shiftsSoFar}</small>}</span>
           <span className="db-kpi-sub">{MONTHS[now.m - 1]} {cutoffStart}–{cutoffEnd} cutoff</span>
         </div>
         <div className="db-kpi">
@@ -326,6 +334,7 @@ export default function MemberDashboard({ isOnline }) {
           <span className="db-kpi-value">{fmtHours(cutoffMinutes)}</span>
           <span className="db-kpi-sub">{onTimeRate != null ? `${onTimeRate}% on time` : 'From complete in/out pairs'}</span>
         </div>
+        </>}
       </div>
 
       <div className="db-grid-2 md-main">
@@ -387,7 +396,7 @@ export default function MemberDashboard({ isOnline }) {
             ) : selRow?.status === 'present' ? (
               <p className="md-detail-none">From DTR: {selRow.arrival || '—'} to {selRow.departure || '—'}</p>
             ) : (
-              <p className="md-detail-none">{selected > todayKey ? 'Not yet.' : 'No scans recorded on this day.'}</p>
+              <p className="md-detail-none">{loadingCal ? <Skel w={180} h={13} /> : selected > todayKey ? 'Not yet.' : 'No scans recorded on this day.'}</p>
             )}
           </div>
         </section>
@@ -408,12 +417,12 @@ export default function MemberDashboard({ isOnline }) {
             </div>
 
             <div className="md-fund-figures">
-              <div><strong>{peso(totalPaid)}</strong><span>paid in {year}</span></div>
-              <div><strong>{paidCount}<small> / {owedCount}</small></strong><span>cutoffs paid</span></div>
-              <div className={owed ? 'is-owed' : ''}><strong>{peso(owed)}</strong><span>{owed ? 'still due' : 'nothing due'}</span></div>
+              <div><strong>{fundsLoading ? <Skel w={80} h={18} /> : <CountUp value={totalPaid} format={peso} />}</strong><span>paid in {year}</span></div>
+              <div><strong>{fundsLoading ? <Skel w={60} h={18} /> : <>{paidCount}<small> / {owedCount}</small></>}</strong><span>cutoffs paid</span></div>
+              <div className={owed && !fundsLoading ? 'is-owed' : ''}><strong>{fundsLoading ? <Skel w={70} h={18} /> : peso(owed)}</strong><span>{owed || fundsLoading ? 'still due' : 'nothing due'}</span></div>
             </div>
 
-            {fundsLoading ? <div className="db-skel" style={{ height: 120 }} /> : (
+            {fundsLoading ? <Skel h={64} r={8} /> : (
               <div className="md-fund-grid" role="table" aria-label={`Fund payments ${year}`}>
                 {MONTHS.map((mn, mi) => (
                   <div key={mn} className="md-fund-col" role="row">
@@ -435,7 +444,7 @@ export default function MemberDashboard({ isOnline }) {
               <span><span className="db-dot md-fund-partial" />Partial</span>
               <span><span className="db-dot md-fund-due" />Unpaid</span>
             </div>
-            {year === now.y && thisCutoffFund && (
+            {!fundsLoading && year === now.y && thisCutoffFund && (
               <p className="md-fund-now">
                 This cutoff: {thisCutoffFund.state === 'paid' ? <strong className="ok">paid</strong>
                   : thisCutoffFund.state === 'partial' ? <strong className="warn">{peso(thisCutoffFund.amt)} of {peso(FUND_PER_CUTOFF)}</strong>
@@ -452,8 +461,8 @@ export default function MemberDashboard({ isOnline }) {
                 <p className="db-card-sub">Late arrivals and missed weekdays, {MONTHS[now.m - 1]} {cutoffStart}–{cutoffEnd}.</p>
               </div>
             </div>
-            {!tardiness ? (
-              <div className="db-empty" style={{ minHeight: 80 }}>{isOnline ? 'Loading…' : 'Connect to see your record.'}</div>
+            {isOnline && !recordReady ? <SkelLines rows={3} label="Loading your record" /> : !tardiness ? (
+              <div className="db-empty" style={{ minHeight: 80 }}>{isOnline ? 'Your record could not be loaded. Reopen this page to try again.' : 'Connect to see your record.'}</div>
             ) : cutoffLates.length + (tardiness.absent_details?.length || 0) === 0 ? (
               <div className="md-clean"><UserCheck size={18} /> No lates and no absences. Keep it up.</div>
             ) : (

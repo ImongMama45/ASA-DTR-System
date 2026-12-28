@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getAllEmployees, seedEmployees, addToSyncQueue } from '../db';
+import CountUp from '../components/CountUp';
+import { Skel } from '../components/Skeleton';
 import { useAuth } from '../contexts/AuthContext';
 import ConfirmModal from '../components/ConfirmModal';
 import Toast from '../components/Toast';
@@ -246,8 +248,9 @@ export default function FundTracker({ isOnline }) {
   const queryClient = useQueryClient();
 
   // Reuse the shared employees cache — instant if Employees tab was visited first
-  const { data: employees = [] } = useQuery({
+  const { data: employees = [], isLoading: loadingEmployees } = useQuery({
     queryKey: ['employees', { isOnline }],
+    networkMode: 'always', // the saved copy must load offline too
     queryFn: async () => {
       const localData = await getAllEmployees();
       if (!isOnline) return localData;
@@ -269,8 +272,9 @@ export default function FundTracker({ isOnline }) {
   const [year, setYear] = useState(new Date().getFullYear());
 
   // Fetch payments — reads localStorage immediately, syncs from API in background
-  const { data: payments = {}, refetch: refetchPayments } = useQuery({
+  const { data: payments = {}, isLoading: loadingPayments, refetch: refetchPayments } = useQuery({
     queryKey: ['fund-payments', year, { isOnline }],
+    networkMode: 'always', // the saved copy must load offline too
     queryFn: async () => {
       // 1. Show local data immediately
       const saved = localStorage.getItem(`fundPayments-${year}`);
@@ -278,7 +282,7 @@ export default function FundTracker({ isOnline }) {
 
       // 2. Sync from server in background
       if (isOnline) {
-        authFetch(`${API_BASE}/fund-payments/?year=${year}`)
+        const fresh = authFetch(`${API_BASE}/fund-payments/?year=${year}`)
           .then(res => res.ok ? res.json() : Promise.reject())
           .then(data => {
             const map = {};
@@ -287,9 +291,12 @@ export default function FundTracker({ isOnline }) {
               map[key] = { amount: parseFloat(p.amount), date: p.modified_at ? p.modified_at.slice(0, 10) : '' };
             });
             localStorage.setItem(`fundPayments-${year}`, JSON.stringify(map));
-            queryClient.invalidateQueries({ queryKey: ['fund-payments', year] });
-          })
-          .catch(() => { });
+            return map;
+          });
+        // Nothing saved for this year yet: wait, so the sheet does not flash everyone as unpaid.
+        if (!saved) return fresh.catch(() => localData);
+        // Set the result directly: invalidating here would re-run this query forever
+        fresh.then(map => queryClient.setQueryData(['fund-payments', year, { isOnline }], map)).catch(() => { });
       }
 
       return localData;
@@ -308,8 +315,11 @@ export default function FundTracker({ isOnline }) {
   const [viewFilter, setViewFilter] = useState('active'); // 'active' | 'archived' | 'all'
   const [saving, setSaving] = useState(false);
   const [syncStatus, setSyncStatus] = useState({ last_synced_at: null, spreadsheet_id: null });
+  const [syncReady, setSyncReady] = useState(!isOnline);
   const [syncing, setSyncing] = useState(false);
   const [totalBudget, setTotalBudget] = useState('0.00');
+  const [budgetReady, setBudgetReady] = useState(!isOnline);
+  const loadingSheet = loadingEmployees || loadingPayments;
   const [toastMessage, setToastMessage] = useState(null);
 
   const fetchTotalBudget = useCallback(async () => {
@@ -321,6 +331,7 @@ export default function FundTracker({ isOnline }) {
         setTotalBudget(data.total_budget);
       }
     } catch (_) { }
+    setBudgetReady(true);
   }, [isOnline, authFetch]);
 
   const fetchSyncStatus = useCallback(async () => {
@@ -329,6 +340,7 @@ export default function FundTracker({ isOnline }) {
       const res = await authFetch(`${API_BASE}/sheets-sync-status/`);
       if (res.ok) setSyncStatus(await res.json());
     } catch (_) { }
+    setSyncReady(true);
   }, [isOnline, authFetch]);
 
   async function triggerSyncNow() {
@@ -789,7 +801,7 @@ export default function FundTracker({ isOnline }) {
   const statusText = baselineFetching ? 'Syncing before edit…'
     : saving ? 'Saving…'
       : isEditing ? 'Editing: click a cell or press Enter to cycle Unpaid → ₱20 → ₱10'
-        : 'Ready';
+        : loadingSheet ? 'Loading the sheet…' : 'Ready';
 
   return (
     <div className="ft">
@@ -808,15 +820,15 @@ export default function FundTracker({ isOnline }) {
           </div>
         </div>
         <dl className="ft-figures">
-          <div><dt>Collected in {year}</dt><dd>{peso(grandTotalPaid)}</dd></div>
+          <div><dt>Collected in {year}</dt><dd>{loadingSheet ? <Skel w={110} h={20} /> : <CountUp value={grandTotalPaid} format={peso} />}</dd></div>
           <div>
             <dt>Treasury balance <Info size={12} aria-label="All funds in the treasury, including deposits and disbursements" /></dt>
-            <dd>{peso(totalBudget)}</dd>
+            <dd>{budgetReady || !isOnline ? <CountUp value={totalBudget} format={peso} /> : <Skel w={110} h={20} />}</dd>
           </div>
           <div className="ft-sync">
             <dt>{isOnline ? <><Cloud size={12} /> Google Sheets</> : <><CloudOff size={12} /> Offline</>}</dt>
             <dd>
-              {formatLastSynced(syncStatus.last_synced_at)}
+              {syncReady || !isOnline ? formatLastSynced(syncStatus.last_synced_at) : <Skel w={84} h={16} />}
               {syncStatus.spreadsheet_id && isOnline && (
                 <a href={`https://docs.google.com/spreadsheets/d/${syncStatus.spreadsheet_id}`} target="_blank" rel="noreferrer">Open sheet</a>
               )}
@@ -939,8 +951,14 @@ export default function FundTracker({ isOnline }) {
             </tr>
           </thead>
           <tbody>
-            {employees.length === 0 ? (
-              <tr><td className="ft-rownum" /><td colSpan={COL_COUNT} className="ft-empty">Loading SAs…</td></tr>
+            {loadingSheet ? (
+              Array.from({ length: 16 }, (_, i) => (
+                <tr key={`skel-${i}`} aria-hidden="true">
+                  <td className="ft-rownum">{i + 1}</td>
+                  <td className="ft-col-name"><Skel w={`${55 + (i * 17) % 40}%`} h={12} /></td>
+                  {Array.from({ length: COL_COUNT - 1 }, (_c, c) => <td key={c}><Skel h={12} r={4} /></td>)}
+                </tr>
+              ))
             ) : rowCount === 0 ? (
               <tr><td className="ft-rownum" /><td colSpan={COL_COUNT} className="ft-empty">
                 <Search size={22} /> {searchQuery ? `No SA matches “${searchQuery}”.` : 'No SAs on this sheet.'}
@@ -1002,7 +1020,7 @@ export default function FundTracker({ isOnline }) {
         </div>
         <div className={`ft-status${isEditing ? ' is-editing' : ''}`}>
           <span className="ft-status-mode">{(saving || baselineFetching) && <RefreshCw size={12} className="login-spinner" />}{statusText}</span>
-          <span className="ft-status-stats">{rowCount} SA{rowCount === 1 ? '' : 's'} · Paid {peso(sumPaid)} · Due {peso(sumUnpaid)}</span>
+          <span className="ft-status-stats">{!loadingSheet && <>{rowCount} SA{rowCount === 1 ? '' : 's'} · Paid {peso(sumPaid)} · Due {peso(sumUnpaid)}</>}</span>
         </div>
       </div>
 

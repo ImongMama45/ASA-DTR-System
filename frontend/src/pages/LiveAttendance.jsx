@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Skel, SkelTable } from '../components/Skeleton';
 import { useAuth } from '../contexts/AuthContext';
 import {
   fetchLiveAttendance,
@@ -619,7 +620,7 @@ export default function LiveAttendance() {
       {/* Today */}
       <LaCard
         id="la-today" icon={Activity} title="Today's attendance"
-        sub={`${Object.keys(employeeMap).length} logged in`}
+        sub={loading ? 'Loading…' : `${Object.keys(employeeMap).length} logged in`}
         open={todayExpanded} onToggle={() => setTodayExpanded(!todayExpanded)}
         actions={
           <>
@@ -673,16 +674,16 @@ export default function LiveAttendance() {
             </>}
           </div>
           <div className="la-presence-key">
-            <span><span className="k-swatch" style={{ background: '#2f9e62' }} /><span className="k-num">{inNow}</span><span className="k-label">in now</span></span>
-            <span><span className="k-swatch" style={{ background: 'var(--la-navy)' }} /><span className="k-num">{done}</span><span className="k-label">done for the day</span></span>
+            <span><span className="k-swatch" style={{ background: '#2f9e62' }} /><span className="k-num">{loading ? <Skel w={22} h={16} /> : inNow}</span><span className="k-label">in now</span></span>
+            <span><span className="k-swatch" style={{ background: 'var(--la-navy)' }} /><span className="k-num">{loading ? <Skel w={22} h={16} /> : done}</span><span className="k-label">done for the day</span></span>
             <button type="button" onClick={() => setShowNotLoggedInModal(true)}>
-              <span className="k-swatch" style={{ background: '#d5dce4' }} /><span className="k-num">{notYet}</span><span className="k-label">not in yet</span>
+              <span className="k-swatch" style={{ background: '#d5dce4' }} /><span className="k-num">{loading ? <Skel w={22} h={16} /> : notYet}</span><span className="k-label">not in yet</span>
             </button>
           </div>
         </div>
 
         {loading ? (
-          <div className="la-empty">Loading today's scans…</div>
+          <SkelTable rows={7} cols={5} label="Loading today's scans" />
         ) : tableFilter === 'not-logged' ? (
           notLoggedInEmployees.length === 0 ? (
             <div className="la-empty">Everyone has logged in.</div>
@@ -722,7 +723,7 @@ export default function LiveAttendance() {
       {/* Anomalies — kept near the top: it is the part that needs action */}
       <LaCard
         id="la-anom" icon={AlertTriangle} title="Anomalies" cardRef={anomaliesRef} style={{ scrollMarginTop: 24 }}
-        sub={unreviewedCount > 0 ? `${unreviewedCount} to review` : 'Nothing to review'}
+        sub={loading ? 'Loading…' : unreviewedCount > 0 ? `${unreviewedCount} to review` : 'Nothing to review'}
         open={showAnomalies} onToggle={() => setShowAnomalies(!showAnomalies)}
         actions={showAnomalies && (
           <>

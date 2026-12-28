@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Loading, Skel, SkelChart } from './Skeleton';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from 'recharts';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -191,7 +192,12 @@ export default function LiveAttendanceAnalytics({ period, selectedDate }) {
   return (
     <div className="la-card-body">
       {loading ? (
-        <div className="la-empty">Loading analytics…</div>
+        <>
+          <Loading label="Loading analytics" className="la-kpis">
+            {[0, 1, 2, 3].map(i => <div key={i} className="la-kpi"><Skel w={64} h={24} /><Skel w="70%" h={12} style={{ marginTop: 8 }} /></div>)}
+          </Loading>
+          <SkelChart h={240} />
+        </>
       ) : !stats ? (
         <div className="la-empty">No data for this period.</div>
       ) : (
