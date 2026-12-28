@@ -8,6 +8,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth import authenticate
 
 from .models import UserProfile, Employee
+from .permissions import has_cap, is_system_admin, role_caps, CAP_USERS, CAP_SYSTEM
 
 
 # ─── Custom throttle for login endpoint ────────────────────────────────────────
@@ -22,6 +23,32 @@ class OnlineUsersThrottle(ScopedRateThrottle):
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
+def _valid_roles():
+    """Roles defined in System Settings (falls back to the built-in defaults)."""
+    from .models import SystemSettings, DEFAULT_ROLE_CAPABILITIES
+    try:
+        caps = SystemSettings.load().role_capabilities or {}
+    except Exception:
+        caps = {}
+    return set(caps.keys()) or set(DEFAULT_ROLE_CAPABILITIES.keys())
+
+
+def _is_admin_role(role):
+    """SuperAdmin, or any role that has System Settings access."""
+    return role == 'SuperAdmin' or CAP_SYSTEM in role_caps(role)
+
+
+def _parse_bool(value, default=True):
+    """Read a JSON/form boolean safely: the string "false" must not become True."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _profile_data(user):
     """Return a safe, serializable dict of the user's profile for the /me endpoint."""
     try:
@@ -214,8 +241,8 @@ def set_password_view(request, user_id):
     Expects { password }.
     """
     requester_role = getattr(getattr(request.user, 'profile', None), 'role', None)
-    if requester_role not in {'SuperAdmin', 'President'}:
-        return Response({'error': 'Only SuperAdmin or President can set passwords for other users.'}, status=status.HTTP_403_FORBIDDEN)
+    if not has_cap(request, CAP_USERS):
+        return Response({'error': 'Your role cannot set passwords for other users.'}, status=status.HTTP_403_FORBIDDEN)
 
     try:
         target_user = User.objects.get(pk=user_id)
@@ -227,8 +254,8 @@ def set_password_view(request, user_id):
     except Exception:
         target_role = None
 
-    if target_role == 'SuperAdmin' and requester_role != 'SuperAdmin':
-        return Response({'error': 'Only SuperAdmin can modify SuperAdmin accounts.'}, status=status.HTTP_403_FORBIDDEN)
+    if _is_admin_role(target_role) and not is_system_admin(request):
+        return Response({'error': 'Only a system admin can change a system admin account.'}, status=status.HTTP_403_FORBIDDEN)
 
     new_password = request.data.get('password', '')
     if len(new_password) < 8:
@@ -317,8 +344,8 @@ def users_list_view(request):
     Used by the User Management UI.
     """
     requester_role = getattr(getattr(request.user, 'profile', None), 'role', None)
-    if requester_role not in {'SuperAdmin', 'President'}:
-        return Response({'error': 'Only SuperAdmin or President can view all users.'}, status=status.HTTP_403_FORBIDDEN)
+    if not has_cap(request, CAP_USERS):
+        return Response({'error': 'Your role cannot view user accounts.'}, status=status.HTTP_403_FORBIDDEN)
 
     users = User.objects.select_related('profile', 'profile__employee').all().order_by('username')
     data = []
@@ -363,43 +390,51 @@ def create_user_view(request):
     Expects { username, password, role, employee_id (optional) }.
     """
     requester_role = getattr(getattr(request.user, 'profile', None), 'role', None)
-    if requester_role not in {'SuperAdmin', 'President'}:
-        return Response({'error': 'Only SuperAdmin or President can create users.'}, status=status.HTTP_403_FORBIDDEN)
+    if not has_cap(request, CAP_USERS):
+        return Response({'error': 'Your role cannot create user accounts.'}, status=status.HTTP_403_FORBIDDEN)
 
-    username = request.data.get('username', '').strip()
-    password = request.data.get('password', '')
-    role = request.data.get('role', 'Member').strip()
+    username = (request.data.get('username') or '').strip()
+    password = request.data.get('password') or ''
+    role = (request.data.get('role') or 'Member').strip()
     employee_id = request.data.get('employee_id')
 
     if not username:
         return Response({'error': 'Username is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    if len(username) > 150 or not all(c.isalnum() or c in '@.+-_' for c in username):
+        return Response({'error': 'Username can only use letters, numbers and @ . + - _ (no spaces).'}, status=status.HTTP_400_BAD_REQUEST)
     if len(password) < 8:
         return Response({'error': 'Password must be at least 8 characters.'}, status=status.HTTP_400_BAD_REQUEST)
-    if User.objects.filter(username=username).exists():
+    if User.objects.filter(username__iexact=username).exists():
         return Response({'error': f"Username '{username}' is already taken."}, status=status.HTTP_400_BAD_REQUEST)
 
-    valid_roles = {'SuperAdmin', 'President', 'Vice President', 'Secretary', 'Treasurer', 'Auditor', 'PIO', 'Member'}
-    if role not in valid_roles:
-        return Response({'error': f"Invalid role."}, status=status.HTTP_400_BAD_REQUEST)
+    if role not in _valid_roles():
+        return Response({'error': f"Invalid role '{role}'."}, status=status.HTTP_400_BAD_REQUEST)
 
-    if role == 'SuperAdmin' and requester_role != 'SuperAdmin':
-        return Response({'error': 'Only SuperAdmin can create new SuperAdmin accounts.'}, status=status.HTTP_403_FORBIDDEN)
+    if _is_admin_role(role) and not is_system_admin(request):
+        return Response({'error': f'Only a system admin can create {role} accounts.'}, status=status.HTTP_403_FORBIDDEN)
 
     emp = None
     if employee_id:
         emp = Employee.objects.filter(id=employee_id).first()
         if not emp:
             return Response({'error': 'Employee not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if not emp.is_active:
+            return Response({'error': f"Employee '{emp.name}' is archived. Activate them first."}, status=status.HTTP_400_BAD_REQUEST)
         # Ensure no other user is already linked to this employee
-        if hasattr(emp, 'user_profile') and emp.user_profile.user:
+        if UserProfile.objects.filter(employee=emp).exists():
             return Response({'error': f"Employee '{emp.name}' already has a linked user account."}, status=status.HTTP_400_BAD_REQUEST)
 
-    user = User.objects.create_user(username=username, password=password)
-    profile, _ = UserProfile.objects.get_or_create(user=user)
-    profile.role = role
-    if emp:
-        profile.employee = emp
-    profile.save()
+    from django.db import transaction, IntegrityError
+    try:
+        with transaction.atomic():
+            user = User.objects.create_user(username=username, password=password)
+            profile, _ = UserProfile.objects.get_or_create(user=user)
+            profile.role = role
+            if emp:
+                profile.employee = emp
+            profile.save()
+    except IntegrityError:
+        return Response({'error': 'That username or employee was just linked by someone else. Refresh and try again.'}, status=status.HTTP_400_BAD_REQUEST)
 
     return Response({
         'id': user.id,
@@ -422,19 +457,19 @@ def set_role_view(request, user_id):
     SuperAdmin cannot change their own role (safety guardrail).
     """
     requester_role = getattr(getattr(request.user, 'profile', None), 'role', None)
-    if requester_role not in {'SuperAdmin', 'President'}:
-        return Response({'error': 'Only SuperAdmin or President can change user roles.'}, status=status.HTTP_403_FORBIDDEN)
+    if not has_cap(request, CAP_USERS):
+        return Response({'error': 'Your role cannot change user roles.'}, status=status.HTTP_403_FORBIDDEN)
 
     if request.user.id == user_id:
-        return Response({'error': 'SuperAdmin cannot change their own role.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'error': 'You cannot change your own role.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    valid_roles = {'SuperAdmin', 'President', 'Vice President', 'Secretary', 'Treasurer', 'Auditor', 'PIO', 'Member'}
-    new_role = request.data.get('role', '').strip()
+    valid_roles = _valid_roles()
+    new_role = (request.data.get('role') or '').strip()
     if new_role not in valid_roles:
         return Response({'error': f"Invalid role. Must be one of: {', '.join(sorted(valid_roles))}"}, status=status.HTTP_400_BAD_REQUEST)
 
-    if new_role == 'SuperAdmin' and requester_role != 'SuperAdmin':
-        return Response({'error': 'Only SuperAdmin can grant the SuperAdmin role.'}, status=status.HTTP_403_FORBIDDEN)
+    if _is_admin_role(new_role) and not is_system_admin(request):
+        return Response({'error': f'Only a system admin can grant the {new_role} role.'}, status=status.HTTP_403_FORBIDDEN)
 
     try:
         target_user = User.objects.get(pk=user_id)
@@ -446,8 +481,8 @@ def set_role_view(request, user_id):
     except Exception:
         target_role = None
 
-    if target_role == 'SuperAdmin' and requester_role != 'SuperAdmin':
-        return Response({'error': 'Only SuperAdmin can modify SuperAdmin accounts.'}, status=status.HTTP_403_FORBIDDEN)
+    if _is_admin_role(target_role) and not is_system_admin(request):
+        return Response({'error': 'Only a system admin can change a system admin account.'}, status=status.HTTP_403_FORBIDDEN)
 
     # Get or create profile
     profile, _ = UserProfile.objects.get_or_create(user=target_user)
@@ -467,9 +502,8 @@ def toggle_active_view(request, user_id):
     Expects { is_active: bool }.
     SuperAdmin cannot deactivate their own account.
     """
-    requester_role = getattr(getattr(request.user, 'profile', None), 'role', None)
-    if requester_role != 'SuperAdmin':
-        return Response({'error': 'Only SuperAdmin can activate/deactivate users.'}, status=status.HTTP_403_FORBIDDEN)
+    if not is_system_admin(request):
+        return Response({'error': 'Only a system admin can activate or deactivate accounts.'}, status=status.HTTP_403_FORBIDDEN)
 
     if request.user.id == user_id:
         return Response({'error': 'SuperAdmin cannot deactivate their own account.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -479,7 +513,7 @@ def toggle_active_view(request, user_id):
     except User.DoesNotExist:
         return Response({'error': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-    is_active = bool(request.data.get('is_active', True))
+    is_active = _parse_bool(request.data.get('is_active'), default=True)
     target_user.is_active = is_active
     target_user.save()
 
@@ -584,8 +618,12 @@ def update_profile_info(request):
     try:
         emp = user.profile.employee
         if emp and (first_name or last_name):
-            # Maintain "LastName, FirstName" format for Employee name
-            emp.name = f"{last_name}, {first_name}".strip(", ")
+            # Maintain "LASTNAME, FIRSTNAME" format for Employee name. If only
+            # one half was sent, keep the other half from the current name.
+            cur_last, _, cur_first = (emp.name or '').partition(',')
+            new_last = (last_name or user.last_name or cur_last).strip().upper()
+            new_first = (first_name or user.first_name or cur_first).strip().upper()
+            emp.name = f"{new_last}, {new_first}".strip(", ")
             emp.save()
     except UserProfile.DoesNotExist:
         pass

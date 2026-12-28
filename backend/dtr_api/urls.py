@@ -14,6 +14,7 @@ urlpatterns = [
     path('', include(router.urls)),
     path('health/', views.health_check, name='health-check'),
     path('sync/', views.sync_view, name='sync'),
+    path('dashboard/analytics/', views.dashboard_analytics, name='dashboard-analytics'),
     path('dashboard/', views.dashboard_view, name='dashboard'),
     path('fund-payments/', views.fund_payments_list, name='fund-payments-list'),
     path('fund-payments/upsert/', views.fund_payment_upsert, name='fund-payment-upsert'),

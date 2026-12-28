@@ -32,10 +32,11 @@ def invalidate_settings_cache():
 
 
 def _caps(user):
+    # Same rule the server enforces (permissions.user_caps), so what the app
+    # shows a user always matches what the API lets them do.
+    from .permissions import user_caps
     try:
-        role = user.profile.role
-        s = SystemSettings.load()
-        return s.role_capabilities.get(role, {}).get('capabilities', [])
+        return sorted(user_caps(user))
     except Exception:
         return []
 

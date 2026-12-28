@@ -26,7 +26,7 @@ from django.db.models import F
 from .serializers import EmployeeSerializer, DTRBatchSerializer, FundPaymentSerializer, AttachmentSerializer, TreasuryTransactionSerializer
 from .serializers import AttendanceRecordSerializer, AttendanceAnomalySerializer, DTREndpointSerializer
 from . import sheets_sync
-from .permissions import IsSuperAdmin, CanManageEmployees, CanManageDTR, CanManageFunds, CanAccessAttachment, CanScanAttendance, IsAuthenticatedAndActive, IsOfficer
+from .permissions import IsSuperAdmin, CanIssueQRCards, CanManageEmployees, CanManageDTR, CanManageFunds, CanAccessAttachment, CanScanAttendance, IsAuthenticatedAndActive, IsOfficer
 from rest_framework.exceptions import NotFound, ValidationError
 from django.db import transaction
 from .models import ActivityLog
@@ -66,22 +66,27 @@ def perform_employee_swap(request_data, replaced_id, replaced_local_id, user):
         if not old_employee.is_active:
             raise ValidationError({"replaced_employee_id": "Employee is already archived or replaced."})
 
+        data = {
+            k: v for k, v in dict(request_data).items()
+            if k not in ('replaced_employee_id', 'replaced_local_id', 'localId', 'id', 'start')
+        }
+        data.update({
+            'duty': old_employee.duty,
+            'office': old_employee.office,
+            'start_date': request_data.get('start_date') or request_data.get('start') or timezone.localdate(),
+        })
+        # Validate the newcomer first so a bad name never leaves the old
+        # employee archived with nobody replacing them.
+        serializer = EmployeeSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+
         old_employee.is_active = False
-        old_employee.end_date = timezone.now().date()
-        
+        old_employee.end_date = timezone.localdate()
         if hasattr(old_employee, 'user_profile') and old_employee.user_profile.user:
             old_employee.user_profile.user.is_active = False
             old_employee.user_profile.user.save()
         old_employee.save()
 
-        data = {
-            **request_data,
-            'duty': old_employee.duty,
-            'office': old_employee.office,
-            'start_date': timezone.now().date()
-        }
-        serializer = EmployeeSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
         new_employee = serializer.save()
 
         if hasattr(old_employee, 'user_profile') and old_employee.user_profile.user:
@@ -122,11 +127,16 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated()]
 
     def create(self, request, *args, **kwargs):
-        replaced_id = request.data.pop('replaced_employee_id', None)
-        replaced_local_id = request.data.pop('replaced_local_id', None)
+        data = {k: v for k, v in request.data.items()
+                if k not in ('replaced_employee_id', 'replaced_local_id')}
+        replaced_id = request.data.get('replaced_employee_id')
+        replaced_local_id = request.data.get('replaced_local_id')
         if replaced_id or replaced_local_id:
-            return perform_employee_swap(request.data, replaced_id, replaced_local_id, request.user)
-        return super().create(request, *args, **kwargs)
+            return perform_employee_swap(data, replaced_id, replaced_local_id, request.user)
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def get_queryset(self):
         # NOTE: user_profile is joined here to avoid N+1 queries on the
@@ -187,6 +197,9 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         Fund payments become orphaned rows with employee=NULL, still visible in the Fund Tracker.
         """
         employee = self.get_object()
+        if employee.is_active:
+            return Response({'error': 'Archive this employee before deleting them permanently.'},
+                            status=status.HTTP_400_BAD_REQUEST)
         # Delete the linked User account completely
         if hasattr(employee, 'user_profile') and employee.user_profile.user:
             user = employee.user_profile.user
@@ -195,7 +208,7 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         # preserving all historical payment records.
         employee.delete()
         cache.delete('employees_list')
-        return Response({'status': 'Funds cleared successfully.'}, status=status.HTTP_200_OK)
+        return Response({'status': 'deleted'}, status=status.HTTP_200_OK)
 
 
 class DTRBatchViewSet(viewsets.ModelViewSet):
@@ -371,14 +384,24 @@ def sync_view(request):
     DTR_ACTIONS = {'CREATE_BATCH', 'UPDATE_BATCH'}
     FUND_ACTIONS = {'UPSERT_FUND_PAYMENT'}
 
-    if action in DELETE_ACTIONS and role != 'SuperAdmin':
-        return Response({'error': 'Only SuperAdmin can delete employees.'}, status=status.HTTP_403_FORBIDDEN)
-    if action in WRITE_ACTIONS_EMPLOYEE and role not in {'SuperAdmin', 'President', 'Vice President'}:
+    from .permissions import has_cap, is_system_admin, CAP_EMPLOYEES, CAP_DTR, CAP_FUNDS
+    if action in DELETE_ACTIONS and not is_system_admin(request):
+        return Response({'error': 'Only a system admin can delete employees.'}, status=status.HTTP_403_FORBIDDEN)
+    if action in WRITE_ACTIONS_EMPLOYEE and not has_cap(request, CAP_EMPLOYEES):
         return Response({'error': 'Insufficient permissions to modify employees.'}, status=status.HTTP_403_FORBIDDEN)
-    if action in DTR_ACTIONS and role not in {'SuperAdmin', 'President', 'Vice President', 'Secretary'}:
+    if action in DTR_ACTIONS and not has_cap(request, CAP_DTR):
         return Response({'error': 'Insufficient permissions to manage DTR.'}, status=status.HTTP_403_FORBIDDEN)
-    if action in FUND_ACTIONS and role not in {'SuperAdmin', 'President', 'Vice President', 'Treasurer', 'Auditor'}:
+    if action in FUND_ACTIONS and not has_cap(request, CAP_FUNDS):
         return Response({'error': 'Insufficient permissions to edit fund records.'}, status=status.HTTP_403_FORBIDDEN)
+
+    def _queued_employee():
+        # Offline edits of an employee that came from the server carry its
+        # real primary key as `server_id`. Older queue items only have the
+        # browser-side `id`, which is matched against local_id as before.
+        server_id = payload.get('server_id')
+        if server_id:
+            return Employee.objects.filter(pk=server_id)
+        return Employee.objects.filter(local_id=str(payload.get('id', '')))
 
     log = SyncLog(action=action, payload=json.dumps(payload))
     try:
@@ -393,27 +416,29 @@ def sync_view(request):
             )
         elif action == 'UPDATE_EMPLOYEE':
             update_fields = {
-                'name': payload.get('name', ''),
                 'duty': payload.get('duty', 'AM'),
                 'start_date': payload.get('start') or None,
                 'office': payload.get('office') or None,
             }
+            queued_name = ' '.join(str(payload.get('name') or '').split()).upper()
+            if queued_name:  # never blank out a name from a half-filled queue item
+                update_fields['name'] = queued_name
             if 'is_active' in payload:
                 update_fields['is_active'] = payload['is_active']
             if 'end_date' in payload:
                 update_fields['end_date'] = payload.get('end_date') or None
-            Employee.objects.filter(local_id=str(payload.get('id', ''))).update(**update_fields)
+            _queued_employee().update(**update_fields)
         elif action == 'ARCHIVE_EMPLOYEE':
-            emp = Employee.objects.filter(local_id=str(payload.get('id', ''))).first()
+            emp = _queued_employee().first()
             if emp:
                 emp.is_active = False
-                emp.end_date = payload.get('end_date') or None
+                emp.end_date = payload.get('end_date') or timezone.localdate()
                 emp.save()
                 if hasattr(emp, 'user_profile') and emp.user_profile.user:
                     emp.user_profile.user.is_active = False
                     emp.user_profile.user.save()
         elif action == 'RESTORE_EMPLOYEE':
-            emp = Employee.objects.filter(local_id=str(payload.get('id', ''))).first()
+            emp = _queued_employee().first()
             if emp:
                 emp.is_active = True
                 emp.end_date = None
@@ -426,7 +451,8 @@ def sync_view(request):
             replaced_local_id = payload.get('replaced_local_id', None)
             perform_employee_swap(payload, replaced_id, replaced_local_id, request.user)
         elif action == 'DELETE_EMPLOYEE':
-            Employee.objects.filter(local_id=str(payload.get('id', ''))).delete()
+            # Permanent delete only ever applies to an archived employee.
+            _queued_employee().filter(is_active=False).delete()
         elif action == 'UPSERT_FUND_PAYMENT':
             # Offline-queued edits from the Fund Tracker send the server
             # Employee pk as `employee_id`; older clients sent `employeeId`
@@ -504,6 +530,189 @@ def dashboard_view(request):
     return Response(result)
 
 
+# ── GET /api/dashboard/analytics/ ─────────────────────────────────────────────
+def _dashboard_analytics_data():
+    """Everything the officer dashboard charts need, in one cached payload."""
+    from collections import defaultdict
+    from django.db.models import Sum
+    from .models import SystemSettings, EmployeeTardinessRecord
+
+    cfg = SystemSettings.load()
+    thr = {'AM': cfg.late_threshold_am, 'PM': cfg.late_threshold_pm}
+    now = timezone.localtime(timezone.now())
+    today = now.date()
+    year, month, cutoff = _cutoff_for_date(today)
+    cut_start = today.replace(day=1 if cutoff == 1 else 16)
+    if cutoff == 1:
+        prev_start = (cut_start - timedelta(days=1)).replace(day=16)
+    else:
+        prev_start = cut_start.replace(day=1)
+    window_start = min(prev_start, today - timedelta(days=13))
+
+    active = list(Employee.objects.filter(is_active=True).values('id', 'name', 'duty', 'office'))
+    active_ids = {e['id'] for e in active}
+    emp_by_id = {e['id']: e for e in active}
+
+    tz = timezone.get_current_timezone()
+    start_dt = timezone.make_aware(timezone.datetime.combine(window_start, timezone.datetime.min.time()), tz)
+    recs = AttendanceRecord.objects.filter(timestamp__gte=start_dt, employee_id__isnull=False) \
+        .values('employee_id', 'scan_type', 'timestamp').order_by('timestamp')
+
+    # First arrival per (employee, day, session) and paired departures for hours.
+    arrivals = {}
+    departures = {}
+    for r in recs:
+        ts = timezone.localtime(r['timestamp'])
+        session = r['scan_type'][:2]
+        key = (r['employee_id'], ts.date(), session)
+        if r['scan_type'].endswith('ARRIVAL'):
+            arrivals.setdefault(key, ts)
+        else:
+            departures[key] = ts
+
+    def is_late(ts, session):
+        t = thr.get(session)
+        return bool(t and ts.time() > t)
+
+    # Present = arrived for their own duty session that day.
+    present_days = {}  # (emp, date) -> 'on_time' | 'late'
+    wrong_shift = set()
+    for (eid, d, session), ts in arrivals.items():
+        emp = emp_by_id.get(eid)
+        if not emp:
+            continue
+        if session == (emp['duty'] or 'AM'):
+            present_days[(eid, d)] = 'late' if is_late(ts, session) else 'on_time'
+        else:
+            wrong_shift.add((eid, d))
+
+    # Today, split by duty.
+    by_duty = {}
+    for duty in ('AM', 'PM'):
+        members = [e for e in active if (e['duty'] or 'AM') == duty]
+        on_time = sum(1 for e in members if present_days.get((e['id'], today)) == 'on_time')
+        late = sum(1 for e in members if present_days.get((e['id'], today)) == 'late')
+        wrong = sum(1 for e in members if (e['id'], today) in wrong_shift and (e['id'], today) not in present_days)
+        by_duty[duty] = {
+            'total': len(members), 'on_time': on_time, 'late': late, 'wrong_shift': wrong,
+            'not_in': max(len(members) - on_time - late - wrong, 0),
+        }
+
+    # Operating days = days on which anyone scanned in at all (skips weekends,
+    # holidays and breaks without having to know the school calendar).
+    operating_days = sorted({d for (_, d) in present_days.keys()} | {d for (_, d) in wrong_shift})
+
+    trend = []
+    for i in range(13, -1, -1):
+        d = today - timedelta(days=i)
+        on_time = sum(1 for (eid, dd), v in present_days.items() if dd == d and v == 'on_time')
+        late = sum(1 for (eid, dd), v in present_days.items() if dd == d and v == 'late')
+        trend.append({'date': d.isoformat(), 'on_time': on_time, 'late': late,
+                      'absent': (len(active) - on_time - late) if d in operating_days else 0,
+                      'operating': d in operating_days})
+
+    # Arrival-time distribution this cutoff, 15-minute bins, by duty.
+    bins = defaultdict(lambda: {'AM': 0, 'PM': 0})
+    for (eid, d, session), ts in arrivals.items():
+        if d < cut_start or eid not in emp_by_id:
+            continue
+        m = (ts.hour * 60 + ts.minute) // 15 * 15
+        bins[m][session] += 1
+    arrival_bins = [{'minute': m, 'label': f"{m // 60:02d}:{m % 60:02d}", **bins[m]} for m in sorted(bins)]
+
+    # Office attendance rate this cutoff.
+    cut_days = [d for d in operating_days if d >= cut_start]
+    offices = defaultdict(lambda: {'headcount': 0, 'present': 0, 'late': 0})
+    for e in active:
+        o = offices[e['office'] or 'Unassigned']
+        o['headcount'] += 1
+        for d in cut_days:
+            v = present_days.get((e['id'], d))
+            if v:
+                o['present'] += 1
+                if v == 'late':
+                    o['late'] += 1
+    office_rows = []
+    for name, o in offices.items():
+        expected = o['headcount'] * len(cut_days)
+        office_rows.append({'office': name, 'headcount': o['headcount'], 'present': o['present'],
+                            'late': o['late'], 'expected': expected,
+                            'rate': round(o['present'] / expected * 100, 1) if expected else None})
+    office_rows.sort(key=lambda r: (-(r['rate'] or -1), r['office']))
+
+    # Hours rendered: this cutoff vs the one before.
+    def hours_between(a, b):
+        total = 0.0
+        for key, arr in arrivals.items():
+            if not (a <= key[1] < b):
+                continue
+            dep = departures.get(key)
+            if dep and dep > arr:
+                total += (dep - arr).total_seconds()
+        return round(total / 3600, 1)
+    hours_now = hours_between(cut_start, today + timedelta(days=1))
+    hours_prev = hours_between(prev_start, cut_start)
+    # Same number of elapsed days in the previous cutoff, for a fair comparison.
+    elapsed = (today - cut_start).days + 1
+    hours_prev_same = hours_between(prev_start, min(prev_start + timedelta(days=elapsed), cut_start))
+
+    # Punctuality this cutoff.
+    cut_present = [v for (eid, d), v in present_days.items() if d >= cut_start]
+    punct = {'on_time': cut_present.count('on_time'), 'late': cut_present.count('late')}
+
+    # Most late this cutoff.
+    late_rows = EmployeeTardinessRecord.objects.filter(
+        year=year, month=month, cutoff=cutoff, late_count__gt=0, employee__is_active=True,
+    ).select_related('employee').order_by('-late_count', '-minutes_late_total')[:6]
+    late_leaders = [{'id': r.employee_id, 'name': r.employee.name, 'duty': r.employee.duty,
+                     'late_count': r.late_count, 'minutes': r.minutes_late_total} for r in late_rows]
+
+    # Fund collections, last 6 months, and who has paid this cutoff.
+    months = []
+    y, m = today.year, today.month
+    for _ in range(6):
+        months.append((y, m))
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    months.reverse()
+    sums = {(r['year'], r['month']): float(r['total'] or 0) for r in FundPayment.objects.filter(
+        year__in={y for y, _ in months}).values('year', 'month').annotate(total=Sum('amount'))}
+    fund_months = [{'year': y, 'month': m, 'label': calendar.month_abbr[m], 'collected': sums.get((y, m), 0.0)}
+                   for y, m in months]
+    fp_cutoff = 1 if cutoff == 1 else 16
+    paid_now = FundPayment.objects.filter(year=year, month=month, cutoff=fp_cutoff, amount__gt=0,
+                                          employee_id__in=active_ids).count()
+
+    return {
+        'generated_at': now.isoformat(),
+        'today': today.isoformat(),
+        'cutoff': {'year': year, 'month': month, 'cutoff': cutoff, 'start': cut_start.isoformat(),
+                   'operating_days': len(cut_days)},
+        'active_total': len(active),
+        'by_duty': by_duty,
+        'trend': trend,
+        'arrival_bins': arrival_bins,
+        'thresholds': {k: v.strftime('%H:%M') if v else None for k, v in thr.items()},
+        'offices': office_rows,
+        'punctuality': punct,
+        'hours': {'current': hours_now, 'previous': hours_prev, 'previous_same_point': hours_prev_same},
+        'late_leaders': late_leaders,
+        'funds': {'months': fund_months, 'paid_this_cutoff': paid_now, 'active_total': len(active)},
+    }
+
+
+@api_view(['GET'])
+@permission_classes([IsOfficer])
+@throttle_classes([DashboardThrottle])
+def dashboard_analytics(request):
+    data = cache.get('dashboard_analytics')
+    if data is None:
+        data = _dashboard_analytics_data()
+        cache.set('dashboard_analytics', data, timeout=60)
+    return Response(data)
+
+
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def health_check(request):
@@ -518,7 +727,7 @@ def health_check(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([CanManageFunds])
 def sheets_sync_now(request):
     """
     POST /api/sheets-sync-now/
@@ -1992,7 +2201,7 @@ def dtr_endpoint_view(request):
 
 
 @api_view(['GET', 'POST'])
-@permission_classes([CanScanAttendance])
+@permission_classes([CanIssueQRCards])
 def attendance_generate_qr(request, employee_id):
     """
     GET /api/attendance/generate-qr/<employee_id>/

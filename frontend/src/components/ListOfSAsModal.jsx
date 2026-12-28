@@ -16,7 +16,7 @@ function getCurrentCutoff() {
 
 function cutoffLabel(year, month, cutoff) {
   const monthName = new Date(year, month - 1, 1).toLocaleString("en-PH", { month: "long" });
-  return `${monthName} ${year} · ${cutoff === 1 ? "1–15" : "16–31"}`;
+  return `${monthName} ${year} Â· ${cutoff === 1 ? "1â€“15" : "16â€“31"}`;
 }
 
 const STATUS = {
@@ -131,7 +131,12 @@ export default function ListOfSAsModal({ onClose }) {
     const status    = deriveStatus(emp, employeeMap, anomalyMap);
     const cfg       = STATUS[status];
     const isOpen    = selectedEid === eid;
-    const initials  = (emp.name || "??").slice(0, 2).toUpperCase();
+    // "DE CASTRO, ABEGAIL" -> initials "DA" + short surname "DE CASTRO",
+    // so two people whose surnames start alike can still be told apart.
+    const [surnameRaw, firstRaw = ""] = (emp.name || "??").split(",");
+    const surname   = surnameRaw.trim().toUpperCase();
+    const initials  = `${surname[0] || "?"}${firstRaw.trim()[0] || surname[1] || ""}`.toUpperCase();
+    const shortName = surname.length > 8 ? `${surname.slice(0, 7)}â€¦` : surname;
     const arrival   = getTime(eid, employeeMap, "ARRIVAL");
     const departure = getTime(eid, employeeMap, "DEPARTURE");
     const anomalies = anomalyMap[eid] || [];
@@ -141,24 +146,26 @@ export default function ListOfSAsModal({ onClose }) {
       <div style={{ position: "relative", flexShrink: 0 }}>
         <button
           title={emp.name}
+          aria-label={emp.name}
           onClick={() => { if (isOpen) { setSelectedEid(null); } else { setSelectedEid(eid); setDetailsOpen(false); } }}
           style={{
-            width: 52, height: 52, borderRadius: 10,
+            width: 64, height: 56, borderRadius: 10, padding: "0 3px",
             background: cfg.bg, color: cfg.color,
             border: isOpen ? `3px solid ${cfg.border}` : `2px solid ${cfg.border}33`,
-            fontWeight: 800, fontSize: 13, cursor: "pointer", letterSpacing: 0.5,
-            display: "flex", alignItems: "center", justifyContent: "center",
+            fontWeight: 800, fontSize: 15, cursor: "pointer", letterSpacing: 0.5,
+            display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1,
             boxShadow: isOpen ? `0 0 0 3px ${cfg.bg}44, 0 6px 16px rgba(0,0,0,0.18)` : "0 1px 4px rgba(0,0,0,0.08)",
             transition: "box-shadow 0.15s, border 0.15s", outline: "none",
           }}
         >
-          {initials}
+          <span style={{ lineHeight: 1 }}>{initials}</span>
+          <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 0.2, opacity: 0.85, lineHeight: 1.1, maxWidth: "100%", overflow: "hidden", whiteSpace: "nowrap" }}>{shortName}</span>
         </button>
 
         {isOpen && (
           <div
             style={{
-              position: "absolute", top: 62, left: "50%", transform: "translateX(-50%)",
+              position: "absolute", top: 66, left: "50%", transform: "translateX(-50%)",
               zIndex: 100, width: 236,
               background: "#fff", borderRadius: 12, overflow: "hidden",
               border: "1px solid #e2e8f0", boxShadow: "0 20px 50px rgba(0,0,0,0.2)",
@@ -173,7 +180,7 @@ export default function ListOfSAsModal({ onClose }) {
                 {emp.name}
               </div>
               <div style={{ fontSize: 11, color: "#64748b", marginBottom: 12 }}>
-                {emp.duty || "AM"} Duty{emp.office ? ` · ${emp.office}` : ""}
+                {emp.duty || "AM"} Duty{emp.office ? ` Â· ${emp.office}` : ""}
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 8px", marginBottom: 10 }}>
@@ -183,7 +190,7 @@ export default function ListOfSAsModal({ onClose }) {
                       {label}
                     </div>
                     <div style={{ fontSize: 14, fontWeight: 700, color: value ? "#0f172a" : "#cbd5e1" }}>
-                      {value || "—"}
+                      {value || "â€”"}
                     </div>
                   </div>
                 ))}
@@ -335,7 +342,7 @@ export default function ListOfSAsModal({ onClose }) {
               <div>
                 <div style={{ fontSize: 15, fontWeight: 800, color: "#f8fafc" }}>Member Status</div>
                 <div style={{ fontSize: 11, color: "#475569", marginTop: 1 }}>
-                  {cutoffLabel(cur.year, cur.month, cur.cutoff)} · {employees.length} total
+                  {cutoffLabel(cur.year, cur.month, cur.cutoff)} Â· {employees.length} total
                 </div>
               </div>
             </div>
@@ -390,7 +397,7 @@ export default function ListOfSAsModal({ onClose }) {
         <div style={{ paddingBottom: 8 }} onClick={e => e.stopPropagation()}>
           {loading ? (
             <div style={{ padding: 56, textAlign: "center" }}>
-              <div style={{ fontSize: 13, color: "#94a3b8" }}>Loading members…</div>
+              <div style={{ fontSize: 13, color: "#94a3b8" }}>Loading membersâ€¦</div>
             </div>
           ) : employees.length === 0 ? (
             <div style={{ padding: 56, textAlign: "center" }}>

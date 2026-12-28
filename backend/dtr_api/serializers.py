@@ -12,6 +12,25 @@ class EmployeeSerializer(serializers.ModelSerializer):
         model = Employee
         fields = ['id', 'name', 'duty', 'office', 'start_date', 'end_date', 'is_active', 'local_id', 'has_qr_code', 'created_at', 'updated_at', 'role', 'username', 'profile_pic']
 
+    def validate_name(self, value):
+        # Names are stored as "LASTNAME, FIRSTNAME" in capitals; collapse stray spaces.
+        name = ' '.join((value or '').replace(' ,', ',').split()).upper()
+        if not name or name in (',',):
+            raise serializers.ValidationError('Name is required.')
+        dupes = Employee.objects.filter(name__iexact=name, is_active=True)
+        if self.instance is not None:
+            dupes = dupes.exclude(pk=self.instance.pk)
+        if dupes.exists():
+            raise serializers.ValidationError(f'An active employee named "{name}" already exists.')
+        return name
+
+    def validate(self, attrs):
+        start = attrs.get('start_date', getattr(self.instance, 'start_date', None))
+        end = attrs.get('end_date', getattr(self.instance, 'end_date', None))
+        if start and end and end < start:
+            raise serializers.ValidationError({'end_date': 'End date cannot be before the start date.'})
+        return attrs
+
 
 class FundPaymentSerializer(serializers.ModelSerializer):
     class Meta:

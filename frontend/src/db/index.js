@@ -44,17 +44,38 @@ export async function addEmployee(emp) {
   
   return id;
 }
+// Records seeded from the server keep their real primary key in `server_id`
+// so queued offline changes hit the right row (see sync_view on the backend).
+function serverIdOf(record) {
+  return record?.server_id ?? null;
+}
+
 export async function updateEmployee(emp) {
   const db = await initDB();
   const existing = await db.get('employees', emp.id);
   const updated = existing ? { ...existing, ...emp, synced: false } : { ...emp, synced: false };
   await db.put('employees', updated);
-  await addToSyncQueue({ action: 'UPDATE_EMPLOYEE', payload: emp });
+  await addToSyncQueue({ action: 'UPDATE_EMPLOYEE', payload: { ...emp, server_id: serverIdOf(existing) } });
+}
+// Archive offline: keep the record (marked archived) and queue an archive,
+// never a permanent delete.
+export async function archiveEmployee(id, endDate) {
+  const db = await initDB();
+  const existing = await db.get('employees', id);
+  if (existing) await db.put('employees', { ...existing, is_active: false, end_date: endDate || '', synced: false });
+  await addToSyncQueue({ action: 'ARCHIVE_EMPLOYEE', payload: { id, server_id: serverIdOf(existing), end_date: endDate || null } });
+}
+export async function restoreEmployee(id) {
+  const db = await initDB();
+  const existing = await db.get('employees', id);
+  if (existing) await db.put('employees', { ...existing, is_active: true, end_date: '', synced: false });
+  await addToSyncQueue({ action: 'RESTORE_EMPLOYEE', payload: { id, server_id: serverIdOf(existing) } });
 }
 export async function deleteEmployee(id) {
   const db = await initDB();
+  const existing = await db.get('employees', id);
   await db.delete('employees', id);
-  await addToSyncQueue({ action: 'DELETE_EMPLOYEE', payload: { id } });
+  await addToSyncQueue({ action: 'DELETE_EMPLOYEE', payload: { id, server_id: serverIdOf(existing) } });
 }
 
 // ---- Batches ----
@@ -107,6 +128,7 @@ export async function seedEmployees(list) {
     }
     await tx.store.put({
       id: emp.id,
+      server_id: emp.id,
       name: emp.name,
       duty: emp.duty,
       office: emp.office || '',
