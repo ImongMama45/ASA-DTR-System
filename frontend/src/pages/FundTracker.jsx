@@ -6,8 +6,9 @@ import ConfirmModal from '../components/ConfirmModal';
 import Toast from '../components/Toast';
 import { useSync } from '../hooks/useSync';
 import { fetchEmployees } from '../hooks/useSync';
-import { Wallet, Search, Filter, History, Cloud, CloudOff, RefreshCw, AlertTriangle, Info, Edit3, X, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Lock, Loader2 } from 'lucide-react';
+import { Wallet, Search, Cloud, CloudOff, RefreshCw, AlertTriangle, Info, Edit3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Lock, Loader2 } from 'lucide-react';
 import { TreasuryActions, FundLogsButton } from '../components/TreasuryPanel';
+import './FundTracker.css';
 
 // Mirrors the pattern in useSync.js — VITE_API_URL already contains /api
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -143,7 +144,7 @@ function PasswordGateModal({ title, subtitle, warningText, onVerified, onCancel 
               style={{
                 flex: 2, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
                 padding: '11px 20px', borderRadius: 10, border: 'none', color: '#fff', fontWeight: 700, fontSize: 14,
-                background: loading ? '#94a3b8' : 'linear-gradient(135deg,#3b82f6,#6366f1)',
+                background: loading ? '#94a3b8' : '#1a3a5c',
                 cursor: loading || !pw ? 'not-allowed' : 'pointer',
                 opacity: !pw ? 0.7 : 1,
                 transition: 'opacity 0.15s',
@@ -227,20 +228,14 @@ function PartialInput({ initialValue, dateStr, onSave }) {
 
   return (
     <div
-      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+      className="ft-partial"
       onClick={e => e.stopPropagation()}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-        <span style={{ fontSize: 11, fontWeight: 'bold', color: '#ea580c' }}>₱</span>
-        <input
-          type="number" value={val}
-          onChange={handleChange}
-          style={{ width: 38, padding: '2px 4px', fontSize: 11, textAlign: 'center', border: '1px solid #fdba74', borderRadius: 4, background: '#fff', color: '#ea580c', fontWeight: 'bold' }}
-        />
-      </div>
-      {dateStr && <div style={{ fontSize: 9, color: '#64748b', marginTop: 4 }}>{dateStr}</div>}
+      <span>₱</span>
+      <input type="number" min="0" max="20" value={val} onChange={handleChange} aria-label="Partial amount" />
+      {dateStr && <div className="ft-partial-date">{dateStr}</div>}
     </div>
   );
 }
@@ -255,11 +250,16 @@ export default function FundTracker({ isOnline }) {
     queryKey: ['employees', { isOnline }],
     queryFn: async () => {
       const localData = await getAllEmployees();
-      if (isOnline) {
-        fetchEmployees()
-          .then(list => seedEmployees(list))
-          .catch(() => { });
-      }
+      if (!isOnline) return localData;
+      const fresh = fetchEmployees()
+        .then(list => seedEmployees(list))
+        .then(() => getAllEmployees());
+      // Nothing cached yet (first visit on this device): wait for the server,
+      // otherwise the sheet stayed on "Loading" until the page was reopened.
+      if (!localData.length) return fresh.catch(() => localData);
+      fresh
+        .then(list => queryClient.setQueryData(['employees', { isOnline }], list))
+        .catch(() => { });
       return localData;
     },
     staleTime: 1000 * 60 * 5,
@@ -693,295 +693,316 @@ export default function FundTracker({ isOnline }) {
 
   const grandTotalPaid = visibleEmployees.reduce((sum, emp) => sum + getEmployeeTotals(emp).totalPaid, 0);
 
-  const STATUS_COLORS = {
-    grey: '#fef08a', resigned: '#3b82f6', future: '#f8fafc', paid: '#22c55e', incomplete: '#f97316', unpaid: '#ef4444',
-  };
-  const EDIT_BG = {
-    grey: '#fef9c3', resigned: '#60a5fa', future: '#f8fafc', paid: '#dcfce7', incomplete: '#ffedd5', unpaid: '#fff',
-  };
+  // ── Spreadsheet view ───────────────────────────────────────────────────────
+  // Columns: 0 = name (A), 1 = Paid (B), 2 = Unpaid (C), 3..26 = cutoffs (D..AA).
+  const CUTOFF_COLS = [];
+  for (let m = 0; m < 12; m++) for (const c of [1, 16]) CUTOFF_COLS.push({ m, c });
+  const COL_COUNT = 3 + CUTOFF_COLS.length;
+  const colLetter = (i) => { let s = '', n = i + 1; while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); } return s; };
+  const SHORT = MONTH_NAMES.map(m => m.slice(0, 3));
+  const peso = (n) => `₱${Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const isLocked = (s) => s === 'grey' || s === 'resigned' || s === 'future';
 
-  function renderEditContent(status, cType, emp, monthIndex) {
-    if (status === 'grey') return <span style={{ color: '#854d0e', fontWeight: 800, fontSize: 11 }}>NEW</span>;
-    if (status === 'resigned') return null; // Solid blue handled by background
-    if (status === 'future') return <span style={{ color: '#94a3b8', fontSize: 11 }}>Not Due</span>;
-    const key = `${emp.id}-${year}-${monthIndex + 1}-${cType}`;
-    const obj = payments[key] || {};
-    const val = obj.amount ?? 0;
-    const dateStr = obj.date || '';
-    const dateDiv = dateStr ? <div style={{ fontSize: 9, color: '#64748b', marginTop: 4 }}>{dateStr}</div> : null;
+  const [sel, setSel] = useState({ r: 0, c: 3 });
+  const gridRef = useRef(null);
+  const rowCount = visibleEmployees.length;
+  const totalsRow = rowCount; // the SUM row sits after the last SA
 
-    if (status === 'paid') return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <span style={{ background: '#22c55e', color: '#fff', padding: '3px 8px', borderRadius: 12, fontSize: 11, fontWeight: 'bold' }}>
-          <Check size={10} style={{ display: 'inline', marginRight: 2 }} /> ₱20
-        </span>
-        {dateDiv}
-      </div>
-    );
-    if (status === 'incomplete') return (
-      <PartialInput
-        initialValue={val}
-        dateStr={dateStr}
-        onSave={(newAmount) => updatePartial(emp, monthIndex, cType, newAmount)}
-      />
-    );
-    return <span style={{ color: '#cbd5e1' }}>·</span>;
+  const empTotals = visibleEmployees.map(getEmployeeTotals);
+  const colSums = CUTOFF_COLS.map(({ m, c }) =>
+    visibleEmployees.reduce((s, emp) => s + (payments[`${emp.id}-${year}-${m + 1}-${c}`]?.amount ?? 0), 0));
+  const sumPaid = empTotals.reduce((s, t) => s + t.totalPaid, 0);
+  const sumUnpaid = empTotals.reduce((s, t) => s + t.totalUnpaid, 0);
+
+  // Keep the selection inside the sheet when the row count changes (search / tab).
+  useEffect(() => {
+    setSel(s => ({ r: Math.min(s.r, Math.max(rowCount, 0)), c: s.c }));
+  }, [rowCount]);
+
+  useEffect(() => {
+    const el = gridRef.current?.querySelector(`[data-cell="${sel.r}-${sel.c}"]`);
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [sel]);
+
+  function activateCell(r, c) {
+    if (r >= rowCount || c < 3) return;
+    const { m, c: cut } = CUTOFF_COLS[c - 3];
+    const emp = visibleEmployees[r];
+    const st = getCellStatus(emp, m, cut);
+    if (!isLocked(st)) togglePayment(emp, m, cut);
   }
 
+  function onGridKey(e) {
+    if (e.target.tagName === 'INPUT') return;
+    const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Tab: [0, e.shiftKey ? -1 : 1] };
+    if (moves[e.key]) {
+      e.preventDefault();
+      const [dr, dc] = moves[e.key];
+      setSel(s => ({ r: Math.min(Math.max(s.r + dr, 0), rowCount), c: Math.min(Math.max(s.c + dc, 0), COL_COUNT - 1) }));
+    } else if (e.key === 'Home') { e.preventDefault(); setSel(s => ({ ...s, c: 0 })); }
+    else if (e.key === 'End') { e.preventDefault(); setSel(s => ({ ...s, c: COL_COUNT - 1 })); }
+    else if ((e.key === 'Enter' || e.key === ' ') && isEditing) { e.preventDefault(); activateCell(sel.r, sel.c); }
+  }
+
+  // What the formula bar shows for the selected cell
+  function describeCell(r, c) {
+    const ref = `${colLetter(c)}${r + 1}`;
+    if (r >= rowCount) {
+      if (c === 0) return { ref, label: 'Totals', value: `${rowCount} SA${rowCount === 1 ? '' : 's'} on this sheet` };
+      const letter = colLetter(c);
+      const val = c === 1 ? sumPaid : c === 2 ? sumUnpaid : colSums[c - 3];
+      return { ref, label: `=SUM(${letter}1:${letter}${Math.max(rowCount, 1)})`, value: peso(val) };
+    }
+    const emp = visibleEmployees[r];
+    if (!emp) return { ref, label: '', value: '' };
+    if (c === 0) return { ref, label: emp.name, value: emp.is_active === false ? `Archived${emp.end_date ? ` · left ${emp.end_date}` : ''}` : (emp.office || '') };
+    if (c === 1) return { ref, label: `${emp.name} · total paid ${year}`, value: peso(empTotals[r].totalPaid) };
+    if (c === 2) return { ref, label: `${emp.name} · still due ${year}`, value: peso(empTotals[r].totalUnpaid) };
+    const { m, c: cut } = CUTOFF_COLS[c - 3];
+    const st = getCellStatus(emp, m, cut);
+    const obj = payments[`${emp.id}-${year}-${m + 1}-${cut}`];
+    const period = `${SHORT[m]} ${cut === 1 ? '1–15' : `16–${cutoffLabel(year, m, 16)}`}`;
+    const words = {
+      paid: `Paid${obj?.date ? ` · recorded ${obj.date}` : ''}`,
+      incomplete: `Partial${obj?.date ? ` · recorded ${obj.date}` : ''}`,
+      unpaid: 'Unpaid',
+      future: 'Not due yet',
+      grey: 'Before start date',
+      resigned: 'After end date',
+    };
+    return { ref, label: `${emp.name} · ${period}`, value: obj?.amount ? `${peso(obj.amount)} · ${words[st]}` : words[st] };
+  }
+  const cellInfo = describeCell(sel.r, sel.c);
+
+  function renderCell(emp, status, m, cut) {
+    const obj = payments[`${emp.id}-${year}-${m + 1}-${cut}`];
+    const val = obj?.amount ?? 0;
+    if (status === 'incomplete' && isEditing) {
+      return <PartialInput initialValue={val} onSave={(n) => updatePartial(emp, m, cut, n)} />;
+    }
+    if (status === 'paid' || status === 'incomplete') return val.toLocaleString();
+    if (status === 'unpaid') return '0';
+    if (status === 'grey') return <span className="ft-na">n/a</span>;
+    return '';
+  }
+
+  const statusText = baselineFetching ? 'Syncing before edit…'
+    : saving ? 'Saving…'
+      : isEditing ? 'Editing: click a cell or press Enter to cycle Unpaid → ₱20 → ₱10'
+        : 'Ready';
+
   return (
-    <div>
-      <div className="card" style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
-          <div className="card-title" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Wallet size={20} /> Fund Tracker
+    <div className="ft">
+      {/* ── Title bar ── */}
+      <header className="ft-titlebar">
+        <div className="ft-title">
+          <span className="ft-title-icon"><Wallet size={18} /></span>
+          <div>
+            <h1>Fund Tracker</h1>
+            <p>₱20 per SA each cutoff</p>
           </div>
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative' }}>
-              <Search size={14} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
-              <input type="text" className="form-input" placeholder="Search SAs…"
-                value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-                style={{ width: 160, padding: '6px 12px 6px 28px' }} />
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <History size={14} color="#64748b" />
-              <input type="number" className="form-input" value={year} onChange={e => setYear(+e.target.value)} style={{ width: 80, padding: '6px 12px' }} />
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Filter size={14} color="#64748b" />
-              <select className="form-select" value={viewFilter} onChange={e => setViewFilter(e.target.value)} style={{ padding: '6px 12px' }}>
-                <option value="active">Active Only</option>
-                <option value="archived">Archived SAs</option>
-                <option value="all">All SAs</option>
-              </select>
-            </div>
+          <div className="ft-year" role="group" aria-label="Year">
+            <button onClick={() => setYear(y => y - 1)} aria-label="Previous year"><ChevronLeft size={15} /></button>
+            <span>{year}</span>
+            <button onClick={() => setYear(y => y + 1)} aria-label="Next year"><ChevronRight size={15} /></button>
           </div>
         </div>
+        <dl className="ft-figures">
+          <div><dt>Collected in {year}</dt><dd>{peso(grandTotalPaid)}</dd></div>
+          <div>
+            <dt>Treasury balance <Info size={12} aria-label="All funds in the treasury, including deposits and disbursements" /></dt>
+            <dd>{peso(totalBudget)}</dd>
+          </div>
+          <div className="ft-sync">
+            <dt>{isOnline ? <><Cloud size={12} /> Google Sheets</> : <><CloudOff size={12} /> Offline</>}</dt>
+            <dd>
+              {formatLastSynced(syncStatus.last_synced_at)}
+              {syncStatus.spreadsheet_id && isOnline && (
+                <a href={`https://docs.google.com/spreadsheets/d/${syncStatus.spreadsheet_id}`} target="_blank" rel="noreferrer">Open sheet</a>
+              )}
+            </dd>
+          </div>
+        </dl>
+      </header>
 
-        <div style={{ display: 'flex', gap: 16, alignItems: 'center', background: '#f8fafc', padding: '12px 16px', borderRadius: 12, border: '1px solid #e2e8f0', marginBottom: 16, flexWrap: 'wrap' }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>Total Fund Collected ({year})</div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#10b981', marginTop: 2 }}>₱ {grandTotalPaid.toLocaleString()}</div>
-          </div>
-          <div style={{ width: 1, height: 40, background: '#cbd5e1' }} />
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-              Total Accumulative Funds
-              <Info size={14} color="#94a3b8" title="Total funds available in the treasury." style={{ cursor: 'help' }} />
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 800, color: '#3b82f6', marginTop: 2 }}>₱ {Number(totalBudget).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-          </div>
-          <div style={{ width: 1, height: 40, background: '#cbd5e1' }} />
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div style={{
-              width: 36, height: 36, borderRadius: '50%',
-              background: isOnline ? 'rgba(34,197,94,0.1)' : 'rgba(100,116,139,0.1)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: isOnline ? '#22c55e' : '#64748b',
-            }}>
-              {isOnline ? <Cloud size={18} /> : <CloudOff size={18} />}
-            </div>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 13, fontWeight: 700, color: '#334155' }}>
-                {isOnline ? 'Connected to Sheets API' : 'Offline Mode'}
-              </div>
-              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                Last synced: <strong style={{ color: '#475569' }}>{formatLastSynced(syncStatus.last_synced_at)}</strong>
-                {syncStatus.spreadsheet_id && isOnline && (
-                  <a href={`https://docs.google.com/spreadsheets/d/${syncStatus.spreadsheet_id}`}
-                    target="_blank" rel="noreferrer"
-                    style={{ color: '#3b82f6', textDecoration: 'none', marginLeft: 4 }}>
-                    Open ↗
-                  </a>
-                )}
-              </div>
-            </div>
-            {canEditFunds && (
-              <button
-                className="btn btn-sm btn-outline"
-                onClick={triggerSyncNow}
-                disabled={!isOnline || syncing}
-                style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 100, justifyContent: 'center' }}
-              >
-                <RefreshCw size={14} className={syncing ? 'login-spinner' : ''} />
-                {syncing ? 'Syncing…' : 'Sync Now'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {saving && (
-          <div style={{ fontSize: 12, color: '#3b82f6', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <RefreshCw size={14} className="login-spinner" /> Saving changes...
-          </div>
-        )}
-        {!isOnline && (
-          <div className="alert alert-warning" style={{ fontSize: 12, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <AlertTriangle size={14} /> You are offline. Changes saved locally.
-          </div>
-        )}
-
-        <div style={{ marginBottom: 16, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+      {/* ── Ribbon ── */}
+      <div className="ft-ribbon">
+        <div className="ft-ribbon-group">
           {canEditFunds && (
             <>
               <button
-                className={`btn ${isEditing ? 'btn-success' : 'btn-outline'}`}
+                className={`ft-rbtn${isEditing ? ' is-on' : ''}`}
                 onClick={toggleEditMode}
                 disabled={baselineFetching}
-                style={{ display: 'flex', alignItems: 'center', gap: 6, opacity: baselineFetching ? 0.7 : 1 }}
+                aria-pressed={isEditing}
               >
-                {baselineFetching
-                  ? <><Loader2 size={16} className="login-spinner" /> Syncing…</>
-                  : isEditing
-                    ? <><Check size={16} /> Done Editing<Lock size={14} style={{ marginLeft: 2, opacity: 0.7 }} /></>
-                    : <><Edit3 size={16} /> Edit Mode<Lock size={14} style={{ marginLeft: 2, opacity: 0.6 }} /></>}
+                {baselineFetching ? <Loader2 size={15} className="login-spinner" />
+                  : isEditing ? <Check size={15} /> : <Edit3 size={15} />}
+                {baselineFetching ? 'Syncing…' : isEditing ? 'Done editing' : 'Edit mode'}
+                <Lock size={12} className="ft-lock" />
               </button>
               <TreasuryActions canEditFunds={canEditFunds} editUnlocked={editUnlocked} onComplete={fetchTotalBudget} />
             </>
           )}
           <FundLogsButton />
+          {canEditFunds && (
+            <button className="ft-rbtn" onClick={triggerSyncNow} disabled={!isOnline || syncing}>
+              <RefreshCw size={15} className={syncing ? 'login-spinner' : ''} />
+              {syncing ? 'Syncing…' : 'Sync now'}
+            </button>
+          )}
         </div>
-
-        {/* Password gate — enter edit mode */}
-        {pwGate === 'enter' && (
-          <PasswordGateModal
-            title="Enable Edit Mode"
-            subtitle="You are about to make changes to fund records."
-            warningText="This will allow you to modify payment data. A full log of all edits will be recorded. Proceed with caution."
-            onVerified={onPasswordVerifiedEnter}
-            onCancel={() => setPwGate(null)}
-          />
-        )}
-
-        {/* Password gate — exit edit mode */}
-        {pwGate === 'exit' && (
-          <PasswordGateModal
-            title="Confirm & Save Edits"
-            subtitle="Re-enter your password to finalize and log all edits."
-            warningText="All changes made during this session will be permanently logged. Please ensure all payments are correctly recorded before confirming."
-            onVerified={onPasswordVerifiedExit}
-            onCancel={() => setPwGate(null)}
-          />
-        )}
-
-        <div className="alert alert-info" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Info size={16} /> {isEditing ? 'Click a cell to cycle: Unpaid → Paid (₱20) → Partial (₱10) → Unpaid.' : 'View mode enabled.'}
+        <div className="ft-ribbon-group ft-ribbon-right">
+          <div className="ft-search">
+            <Search size={14} />
+            <input type="text" placeholder="Find an SA" value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)} aria-label="Find an SA" />
+          </div>
+          <div className="ft-legend" aria-label="Legend">
+            <span><i className="ft-sw ft-paid" />Paid</span>
+            <span><i className="ft-sw ft-incomplete" />Partial</span>
+            <span><i className="ft-sw ft-unpaid" />Unpaid</span>
+            <span><i className="ft-sw ft-grey" />Not started</span>
+            <span><i className="ft-sw ft-resigned" />Left</span>
+          </div>
         </div>
+      </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16, flexWrap: 'wrap', fontSize: 11, fontWeight: 600, color: '#64748b' }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 12, height: 12, borderRadius: 3, background: STATUS_COLORS.paid, border: '1px solid #86efac' }} /> Paid
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 12, height: 12, borderRadius: 3, background: STATUS_COLORS.incomplete, border: '1px solid #fdba74' }} /> Partial
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 12, height: 12, borderRadius: 3, background: STATUS_COLORS.unpaid, border: '1px solid #fca5a5' }} /> Unpaid
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 12, height: 12, borderRadius: 3, background: STATUS_COLORS.grey, border: '1px solid #fde047' }} /> New / Not Started
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 12, height: 12, borderRadius: 3, background: STATUS_COLORS.resigned, border: '1px solid #93c5fd' }} /> Resigned
-          </span>
-        </div>
+      {!isOnline && (
+        <div className="ft-offline"><AlertTriangle size={14} /> You're offline. Edits are saved on this device and sync when you reconnect.</div>
+      )}
 
-        <div style={{ overflow: 'auto', maxHeight: 'calc(100vh - 300px)', border: '1px solid #e2e8f0', borderRadius: 8 }}>
-          <table style={{ borderCollapse: 'collapse', fontSize: '0.75rem', background: '#fff' }}>
-            <thead>
+      {/* Password gates */}
+      {pwGate === 'enter' && (
+        <PasswordGateModal
+          title="Enable Edit Mode"
+          subtitle="You are about to make changes to fund records."
+          warningText="This will allow you to modify payment data. A full log of all edits will be recorded. Proceed with caution."
+          onVerified={onPasswordVerifiedEnter}
+          onCancel={() => setPwGate(null)}
+        />
+      )}
+      {pwGate === 'exit' && (
+        <PasswordGateModal
+          title="Confirm & Save Edits"
+          subtitle="Re-enter your password to finalize and log all edits."
+          warningText="All changes made during this session will be permanently logged. Please ensure all payments are correctly recorded before confirming."
+          onVerified={onPasswordVerifiedExit}
+          onCancel={() => setPwGate(null)}
+        />
+      )}
+
+      {/* ── Formula bar ── */}
+      <div className="ft-formula" aria-live="polite">
+        <span className="ft-namebox">{cellInfo.ref}</span>
+        <span className="ft-fx">fx</span>
+        <span className="ft-fval"><span className="ft-flabel">{cellInfo.label}</span>{cellInfo.value && <strong>{cellInfo.value}</strong>}</span>
+      </div>
+
+      {/* ── Sheet ── */}
+      <div
+        ref={gridRef}
+        className={`ft-sheet${isEditing ? ' is-editing' : ''}${isNameCollapsed ? ' is-collapsed' : ''}`}
+        tabIndex={0}
+        onKeyDown={onGridKey}
+        role="grid"
+        aria-label={`Fund payments ${year}`}
+        aria-rowcount={rowCount + 4}
+      >
+        <table>
+          <thead>
+            <tr className="ft-letters">
+              <th className="ft-corner" />
+              {Array.from({ length: COL_COUNT }, (_, i) => (
+                <th key={i} className={`${i === 0 ? 'ft-col-name' : ''}${sel.c === i ? ' is-sel' : ''}`}>{colLetter(i)}</th>
+              ))}
+            </tr>
+            <tr className="ft-months">
+              <th className="ft-corner" />
+              <th className="ft-col-name" rowSpan={2}>
+                <div className="ft-namehead">
+                  {!isNameCollapsed && <span>SA name</span>}
+                  <button onClick={() => setIsNameCollapsed(v => !v)} aria-label={isNameCollapsed ? 'Widen name column' : 'Narrow name column'}>
+                    {isNameCollapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+                  </button>
+                </div>
+              </th>
+              <th rowSpan={2} className="ft-sumhead">Paid</th>
+              <th rowSpan={2} className="ft-sumhead">Unpaid</th>
+              {MONTH_NAMES.map((m, i) => <th key={m} colSpan={2} className="ft-month">{m}</th>)}
+            </tr>
+            <tr className="ft-cutoffs">
+              <th className="ft-corner" />
+              {CUTOFF_COLS.map(({ m, c }) => (
+                <th key={`${m}-${c}`} className={c === 1 ? 'ft-c1' : ''}>{c === 1 ? '1–15' : `16–${cutoffLabel(year, m, 16)}`}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {employees.length === 0 ? (
+              <tr><td className="ft-rownum" /><td colSpan={COL_COUNT} className="ft-empty">Loading SAs…</td></tr>
+            ) : rowCount === 0 ? (
+              <tr><td className="ft-rownum" /><td colSpan={COL_COUNT} className="ft-empty">
+                <Search size={22} /> {searchQuery ? `No SA matches “${searchQuery}”.` : 'No SAs on this sheet.'}
+              </td></tr>
+            ) : visibleEmployees.map((emp, r) => {
+              const isArchived = emp.is_active === false;
+              const { totalPaid, totalUnpaid } = empTotals[r];
+              const selCls = (c) => (sel.r === r && sel.c === c ? ' is-sel' : '');
+              return (
+                <tr key={emp.id} className={`${isArchived ? 'is-archived' : ''}${sel.r === r ? ' is-selrow' : ''}`}>
+                  <td className="ft-rownum">{r + 1}</td>
+                  <td className={`ft-col-name${selCls(0)}`} data-cell={`${r}-0`} onClick={() => setSel({ r, c: 0 })} title={emp.name}>
+                    <span className="ft-name">{emp.name}</span>
+                    {!isNameCollapsed && isArchived && <span className="ft-tag">Archived</span>}
+                  </td>
+                  <td className={`ft-num ft-total-paid${selCls(1)}`} data-cell={`${r}-1`} onClick={() => setSel({ r, c: 1 })}>{totalPaid.toLocaleString()}</td>
+                  <td className={`ft-num ${totalUnpaid > 0 ? 'ft-total-due' : 'ft-total-clear'}${selCls(2)}`} data-cell={`${r}-2`} onClick={() => setSel({ r, c: 2 })}>{totalUnpaid.toLocaleString()}</td>
+                  {CUTOFF_COLS.map(({ m, c: cut }, i) => {
+                    const col = i + 3;
+                    const st = getCellStatus(emp, m, cut);
+                    return (
+                      <td key={col}
+                        data-cell={`${r}-${col}`}
+                        className={`ft-num ft-cell ft-${st}${cut === 1 ? ' ft-c1' : ''}${!isLocked(st) && isEditing ? ' is-clickable' : ''}${selCls(col)}`}
+                        onClick={() => { setSel({ r, c: col }); if (isEditing && !isLocked(st)) togglePayment(emp, m, cut); }}
+                      >
+                        {renderCell(emp, st, m, cut)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+          {rowCount > 0 && (
+            <tfoot>
               <tr>
-                <th style={{ position: 'sticky', top: 0, left: 0, zIndex: 3, background: '#f8fafc', padding: isNameCollapsed ? '12px 6px' : '12px 14px', minWidth: isNameCollapsed ? 70 : 180, maxWidth: isNameCollapsed ? 70 : 180, textAlign: 'left', borderRight: '1px solid #e2e8f0', boxShadow: '4px 0 8px rgba(0,0,0,0.05)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    {!isNameCollapsed && <span>SA Name</span>}
-                    <button
-                      onClick={() => setIsNameCollapsed(!isNameCollapsed)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b', borderRadius: 4 }}
-                      title={isNameCollapsed ? "Expand Name Column" : "Collapse Name Column"}
-                    >
-                      {isNameCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-                    </button>
-                  </div>
-                </th>
-                <th style={{ position: 'sticky', top: 0, zIndex: 2, background: '#f8fafc', textAlign: 'center', padding: '12px' }}>Paid</th>
-                <th style={{ position: 'sticky', top: 0, zIndex: 2, background: '#f8fafc', textAlign: 'center', padding: '12px' }}>Unpaid</th>
-                {MONTH_NAMES.map((m, i) => {
-                  const lastDay = new Date(year, i + 1, 0).getDate();
-                  return (
-                    <React.Fragment key={i}>
-                      <th style={{ position: 'sticky', top: 0, zIndex: 2, background: '#f8fafc', textAlign: 'center', padding: '8px 4px' }}>{m.slice(0, 3)}-15</th>
-                      <th style={{ position: 'sticky', top: 0, zIndex: 2, background: '#f8fafc', textAlign: 'center', padding: '8px 4px' }}>{m.slice(0, 3)}-{lastDay}</th>
-                    </React.Fragment>
-                  );
-                })}
+                <td className="ft-rownum">Σ</td>
+                <td className={`ft-col-name${sel.r === totalsRow && sel.c === 0 ? ' is-sel' : ''}`} data-cell={`${totalsRow}-0`} onClick={() => setSel({ r: totalsRow, c: 0 })}>Total</td>
+                <td className={`ft-num${sel.r === totalsRow && sel.c === 1 ? ' is-sel' : ''}`} data-cell={`${totalsRow}-1`} onClick={() => setSel({ r: totalsRow, c: 1 })}>{sumPaid.toLocaleString()}</td>
+                <td className={`ft-num${sel.r === totalsRow && sel.c === 2 ? ' is-sel' : ''}`} data-cell={`${totalsRow}-2`} onClick={() => setSel({ r: totalsRow, c: 2 })}>{sumUnpaid.toLocaleString()}</td>
+                {colSums.map((v, i) => (
+                  <td key={i} data-cell={`${totalsRow}-${i + 3}`}
+                    className={`ft-num${CUTOFF_COLS[i].c === 1 ? ' ft-c1' : ''}${sel.r === totalsRow && sel.c === i + 3 ? ' is-sel' : ''}`}
+                    onClick={() => setSel({ r: totalsRow, c: i + 3 })}>{v ? v.toLocaleString() : ''}</td>
+                ))}
               </tr>
-            </thead>
-            <tbody>
-              {employees.length === 0 ? (
-                <tr><td colSpan={27} style={{ textAlign: 'center', padding: 40 }}>Loading...</td></tr>
-              ) : visibleEmployees.length === 0 ? (
-                <tr><td colSpan={27} style={{ textAlign: 'center', padding: 40 }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-                    <Search size={32} color="#94a3b8" />
-                    No employees found.
-                  </div>
-                </td></tr>
-              ) : (
-                visibleEmployees.map(emp => {
-                  const { totalPaid, totalUnpaid } = getEmployeeTotals(emp);
-                  const isArchived = emp.is_active === false;
-                  return (
-                    <tr key={emp.id} style={{ opacity: isArchived ? 0.75 : 1 }}>
-                      <td style={{ position: 'sticky', left: 0, zIndex: 1, background: '#fff', fontWeight: 600, borderRight: '1px solid #e2e8f0', borderBottom: '1px solid #e2e8f0', boxShadow: '4px 0 8px rgba(0,0,0,0.05)', padding: isNameCollapsed ? '8px 6px' : '8px 14px', color: '#1e293b', minWidth: isNameCollapsed ? 70 : 180, maxWidth: isNameCollapsed ? 70 : 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, overflow: 'hidden' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
-                            {!isNameCollapsed && isArchived && <span style={{ fontSize: 10, background: '#f1f5f9', color: '#64748b', padding: '1px 6px', borderRadius: 4, flexShrink: 0 }}>Archived</span>}
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={emp.name}>{emp.name}</span>
-                          </div>
-                          {!isNameCollapsed && emp.end_date && <div style={{ fontSize: 10, color: '#94a3b8' }}>Left: {emp.end_date}</div>}
-                        </div>
-                      </td>
-                      {/* Summary totals */}
-                      <td style={{ borderLeft: '1px solid #e2e8f0', borderBottom: '1px solid #e2e8f0', textAlign: 'center', padding: '6px', background: '#f0fdf4', color: '#166534', fontWeight: 700, fontSize: 12 }}>
-                        ₱{totalPaid}
-                      </td>
-                      <td style={{ borderLeft: '1px solid #e2e8f0', borderBottom: '1px solid #e2e8f0', textAlign: 'center', padding: '6px', background: totalUnpaid > 0 ? '#fef2f2' : '#f0fdf4', color: totalUnpaid > 0 ? '#991b1b' : '#166534', fontWeight: 700, fontSize: 12 }}>
-                        ₱{totalUnpaid}
-                      </td>
-                      {/* Month cells */}
-                      {MONTH_NAMES.map((m, monthIndex) => {
-                        const isEvenMonth = monthIndex % 2 === 0;
-                        const baseBg = isEvenMonth ? '#f8fafc' : '#fff';
-                        const status1 = getCellStatus(emp, monthIndex, 1);
-                        const status2 = getCellStatus(emp, monthIndex, 16);
+            </tfoot>
+          )}
+        </table>
+      </div>
 
-                        const cellStyle = (status, isLeft) => ({
-                          textAlign: 'center',
-                          cursor: isEditing && status !== 'grey' && status !== 'resigned' && status !== 'future' ? 'pointer' : 'default',
-                          borderLeft: isLeft ? '2px solid #cbd5e1' : '1px solid #f1f5f9',
-                          borderBottom: '1px solid #e2e8f0',
-                          background: isEditing ? EDIT_BG[status] : STATUS_COLORS[status],
-                          userSelect: 'none',
-                          padding: isEditing ? '8px 4px' : '0',
-                          minWidth: 68,
-                          transition: 'background 0.1s',
-                        });
-
-                        return (
-                          <React.Fragment key={`cell-${monthIndex}`}>
-                            <td style={cellStyle(status1, true)} onClick={() => status1 !== 'grey' && status1 !== 'resigned' && status1 !== 'future' && togglePayment(emp, monthIndex, 1)}>
-                              {isEditing ? renderEditContent(status1, 1, emp, monthIndex) : <div style={{ height: 20 }} />}
-                            </td>
-                            <td style={cellStyle(status2, false)} onClick={() => status2 !== 'grey' && status2 !== 'resigned' && status2 !== 'future' && togglePayment(emp, monthIndex, 16)}>
-                              {isEditing ? renderEditContent(status2, 16, emp, monthIndex) : <div style={{ height: 20 }} />}
-                            </td>
-                          </React.Fragment>
-                        );
-                      })}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+      {/* ── Sheet tabs + status bar ── */}
+      <div className="ft-footer">
+        <div className="ft-tabs" role="tablist" aria-label="Which SAs to show">
+          {[['active', 'Active SAs'], ['archived', 'Archived'], ['all', 'All SAs']].map(([v, l]) => (
+            <button key={v} role="tab" aria-selected={viewFilter === v} className={viewFilter === v ? 'is-on' : ''} onClick={() => setViewFilter(v)}>{l}</button>
+          ))}
+        </div>
+        <div className={`ft-status${isEditing ? ' is-editing' : ''}`}>
+          <span className="ft-status-mode">{(saving || baselineFetching) && <RefreshCw size={12} className="login-spinner" />}{statusText}</span>
+          <span className="ft-status-stats">{rowCount} SA{rowCount === 1 ? '' : 's'} · Paid {peso(sumPaid)} · Due {peso(sumUnpaid)}</span>
         </div>
       </div>
 

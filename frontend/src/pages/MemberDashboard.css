@@ -1,0 +1,135 @@
+/* ── Member dashboard (extends Dashboard.css .db tokens) ───────────────────── */
+.md { max-width: 1100px; margin: 0 auto; }
+.md-ic { vertical-align: -2px; margin-right: 6px; color: var(--navy, #1a3a5c); }
+
+/* Hero */
+.md-hero {
+  background: var(--navy, #1a3a5c); color: #fff; border-radius: 14px;
+  padding: 22px 24px; display: grid; grid-template-columns: auto 1fr minmax(260px, 340px);
+  gap: 20px; align-items: center; position: relative; overflow: hidden;
+}
+.md-hero::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--accent, #e8a020); }
+.md-avatar {
+  width: 64px; height: 64px; border-radius: 50%; background: var(--accent, #e8a020); color: #1a3a5c;
+  display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 22px; overflow: hidden;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.18);
+}
+.md-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.md-hero-date { margin: 0 0 4px; font-size: 13px; color: rgba(255, 255, 255, 0.72); }
+.md-hero-name { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.4px; line-height: 1.15; }
+.md-hero-meta { margin: 4px 0 0; font-size: 13.5px; color: rgba(255, 255, 255, 0.8); }
+
+.md-today { background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 12px; padding: 12px 14px; }
+.md-today-head { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.md-punches { display: flex; flex-direction: column; gap: 6px; }
+.md-punch { display: grid; grid-template-columns: 34px 1fr 1fr; gap: 8px; align-items: center; font-size: 13px; font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, 0.62); }
+.md-punch span { display: inline-flex; align-items: center; gap: 5px; }
+.md-punch.is-duty { color: #fff; }
+.md-punch-s { font-weight: 800; font-size: 12px; }
+.md-punch.is-duty .md-punch-s { color: var(--accent, #e8a020); }
+
+.md-badge { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); color: #fff; }
+.md-badge-ok { background: #d9f2dd; color: #00570e; }
+.md-badge-late { background: #ffe9b8; color: #6b4300; }
+.md-badge-absent { background: #fde0e0; color: #8f1d1d; }
+
+/* Alert */
+.md-alert { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px; border-radius: 10px; font-size: 13.5px; line-height: 1.45; }
+.md-alert svg { flex-shrink: 0; margin-top: 2px; }
+.md-alert-orange { background: #fff6e0; border: 1px solid #f5cf7a; color: #6b4300; }
+.md-alert-red { background: #fdecec; border: 1px solid #f3a9a9; color: #8f1d1d; }
+.md-of { font-size: 15px; font-weight: 600; color: var(--db-ink-2); letter-spacing: 0; }
+
+/* Layout */
+.md-main { align-items: start; }
+.md-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+/* Calendar */
+.md-cal-nav, .md-year { display: flex; align-items: center; gap: 4px; }
+.md-cal-month { font-weight: 700; font-size: 14px; min-width: 120px; text-align: center; }
+.md-year span { font-weight: 700; font-size: 14px; min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
+.md-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; transition: opacity 0.2s; }
+.md-cal.is-loading { opacity: 0.5; }
+.md-cal-dow { font-size: 11.5px; font-weight: 700; color: var(--db-ink-2); text-align: center; padding: 4px 0; }
+.md-cal-blank { min-height: 52px; }
+.md-day {
+  min-height: 52px; border-radius: 8px; border: 1px solid var(--db-grid); background: #fff;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  cursor: pointer; font: inherit; color: var(--db-ink); padding: 4px;
+}
+.md-day:hover { border-color: #b8c2cf; }
+.md-day:focus-visible { outline: 2px solid var(--accent, #e8a020); outline-offset: 1px; }
+.md-day-n { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.md-day-mark { width: 18px; height: 4px; border-radius: 2px; background: transparent; }
+.md-day-present .md-day-mark, .md-dot-present { background: var(--db-ontime); }
+.md-day-late .md-day-mark, .md-dot-late { background: var(--db-late); }
+.md-day-absent .md-day-mark, .md-dot-absent { background: var(--db-absent); }
+.md-day-holiday .md-day-mark, .md-dot-holiday { background: #8a94a3; }
+.md-day-present { background: #f1faf2; }
+.md-day-late { background: #fff8e6; }
+.md-day-absent { background: #fdf1f1; }
+.md-day-weekend, .md-day-future { color: #9aa5b3; background: #fafbfc; }
+.md-day.is-today { border: 2px solid var(--navy, #1a3a5c); }
+.md-day.is-sel { box-shadow: 0 0 0 2px var(--accent, #e8a020); border-color: transparent; }
+.md-cal-legend { margin: 10px 0 0; }
+
+.md-detail { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: #f5f7fa; }
+.md-detail-date { font-weight: 700; font-size: 13.5px; margin-bottom: 6px; }
+.md-detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.md-detail-grid > div { display: flex; flex-direction: column; gap: 2px; }
+.md-detail-s { font-size: 11.5px; font-weight: 700; color: var(--db-ink-2); }
+.md-detail-none { margin: 0; font-size: 13px; color: var(--db-ink-2); }
+.md-late-tag { font-style: normal; margin-left: 6px; font-size: 11.5px; font-weight: 700; color: #6b4300; background: #ffe9b8; padding: 1px 6px; border-radius: 999px; }
+
+/* Funds */
+.md-fund-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.md-fund-figures > div { display: flex; flex-direction: column; gap: 1px; }
+.md-fund-figures strong { font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
+.md-fund-figures small { font-size: 12px; color: var(--db-ink-2); font-weight: 600; }
+.md-fund-figures span { font-size: 12px; color: var(--db-ink-2); }
+.md-fund-figures .is-owed strong { color: #b42318; }
+.md-fund-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
+.md-fund-col { display: flex; flex-direction: column; gap: 3px; align-items: stretch; }
+.md-fund-cell { height: 18px; border-radius: 4px; display: block; }
+.md-fund-cell.is-now { outline: 2px solid var(--navy, #1a3a5c); outline-offset: 1px; }
+.md-fund-paid { background: var(--db-fund); }
+.md-fund-partial { background: var(--accent, #e8a020); }
+.md-fund-due { background: #fff; box-shadow: inset 0 0 0 1.5px #d88; }
+.md-fund-future { background: var(--db-none); }
+.md-fund-none { background: repeating-linear-gradient(135deg, #f3f4f6 0 3px, #e5e7eb 3px 4px); }
+.md-fund-m { text-align: center; font-size: 11px; color: var(--db-ink-2); font-weight: 600; margin-top: 2px; }
+.md-fund-legend { margin: 10px 0 0; }
+.md-fund-now { margin: 8px 0 0; font-size: 13px; }
+.md-fund-now .ok { color: #006c10; }
+.md-fund-now .warn { color: #9a5b00; }
+
+/* Record list */
+.md-events { list-style: none; margin: 0; padding: 0; max-height: 230px; overflow-y: auto; }
+.md-events li { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid #f1f3f6; font-size: 13px; }
+.md-events li:last-child { border-bottom: none; }
+.md-ev-tag { font-size: 11px; font-weight: 700; text-align: center; padding: 2px 0; border-radius: 999px; }
+.md-ev-late { background: #ffe9b8; color: #6b4300; }
+.md-ev-absent { background: #fde0e0; color: #8f1d1d; }
+.md-ev-date { font-weight: 600; }
+.md-ev-val { color: var(--db-ink-2); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.md-clean { display: flex; gap: 8px; align-items: center; padding: 14px; border-radius: 10px; background: #f1faf2; color: #00570e; font-size: 13.5px; font-weight: 600; }
+.md-note { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 12px; color: var(--db-ink-2); }
+
+/* Unlinked account */
+.md-unlinked { text-align: center; padding: 36px 24px; color: var(--db-ink-2); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.md-unlinked h2 { margin: 4px 0 0; font-size: 17px; color: var(--db-ink); }
+.md-unlinked p { margin: 0; max-width: 520px; font-size: 13.5px; line-height: 1.55; }
+
+@media (max-width: 860px) {
+  .md-hero { grid-template-columns: auto 1fr; }
+  .md-today { grid-column: 1 / -1; }
+}
+@media (max-width: 480px) {
+  .md-hero { padding: 18px 16px 18px 20px; gap: 14px; }
+  .md-avatar { width: 52px; height: 52px; font-size: 18px; }
+  .md-hero-name { font-size: 22px; }
+  .md-day, .md-cal-blank { min-height: 42px; }
+  .md-cal-month { min-width: 96px; font-size: 13px; }
+  .md-fund-figures strong { font-size: 16px; }
+  .md-detail-grid { grid-template-columns: 1fr 1fr; }
+}
