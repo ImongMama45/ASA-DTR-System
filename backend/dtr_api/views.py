@@ -571,8 +571,7 @@ def _dashboard_analytics_data():
             departures[key] = ts
 
     def is_late(ts, session):
-        t = thr.get(session)
-        return bool(t and ts.time() > t)
+        return _minutes_late(ts, session, thr) > 0
 
     # Present = arrived for their own duty session that day.
     present_days = {}  # (emp, date) -> 'on_time' | 'late'
@@ -1060,6 +1059,72 @@ def _cutoff_for_date(d):
     return d.year, d.month, (1 if d.day <= 15 else 2)
 
 
+def _late_thresholds():
+    from .system_settings_views import get_cached_settings
+    cfg = get_cached_settings()
+    return {'AM': cfg.late_threshold_am, 'PM': cfg.late_threshold_pm}
+
+
+def _minutes_late(local_ts, session, thresholds=None):
+    """Whole minutes past the session's late time, or 0 when on time.
+    Judged to the minute, like the DTR: 8:00:59 is 8:00 (on time), 8:01 is late."""
+    thr = (thresholds or _late_thresholds()).get(session)
+    if not thr:
+        return 0
+    arrived = local_ts.hour * 60 + local_ts.minute
+    limit = thr.hour * 60 + thr.minute
+    return max(arrived - limit, 0)
+
+
+def _arrival_session(employee, local_ts, thresholds=None):
+    """AM or PM for a scan-in. Follows the employee's duty, and only treats the
+    scan as the other session when it is clearly outside their own window:
+      - AM duty: AM unless they arrive at/after the PM late time (default 1:00 PM)
+      - PM duty: PM unless they arrive more than 3 hours before the PM late time
+    (The old rule used noon for everyone, so an AM SA arriving at 12:15 was
+    filed as a PM "wrong shift" and never counted late.)"""
+    thr = thresholds or _late_thresholds()
+    pm_thr = thr.get('PM')
+    pm_limit = (pm_thr.hour * 60 + pm_thr.minute) if pm_thr else 13 * 60
+    minutes = local_ts.hour * 60 + local_ts.minute
+    if (employee.duty or 'AM') == 'PM':
+        return 'AM' if minutes < pm_limit - 180 else 'PM'
+    return 'PM' if minutes >= pm_limit else 'AM'
+
+
+def _recount_tardiness(employee, day):
+    """Rebuild the late counter for the cutoff containing `day` from the actual
+    scans, instead of adding and subtracting. Counts the first arrival of each
+    day that matches the employee's duty and is past the late time."""
+    import calendar as _cal
+    if employee is None:
+        return
+    year, month, cutoff = _cutoff_for_date(day)
+    first_day = 1 if cutoff == 1 else 16
+    last_day = 15 if cutoff == 1 else _cal.monthrange(year, month)[1]
+    tz = timezone.get_current_timezone()
+    start = timezone.make_aware(timezone.datetime(year, month, first_day), tz)
+    end = timezone.make_aware(timezone.datetime(year, month, last_day), tz) + timedelta(days=1)
+    session = employee.duty or 'AM'
+    thresholds = _late_thresholds()
+    seen, count, minutes = set(), 0, 0
+    for ts in AttendanceRecord.objects.filter(
+        employee=employee, scan_type=f'{session}_ARRIVAL', timestamp__gte=start, timestamp__lt=end,
+    ).order_by('timestamp').values_list('timestamp', flat=True):
+        local = timezone.localtime(ts)
+        if local.date() in seen:
+            continue
+        seen.add(local.date())
+        late = _minutes_late(local, session, thresholds)
+        if late > 0:
+            count += 1
+            minutes += late
+    EmployeeTardinessRecord.objects.update_or_create(
+        employee=employee, year=year, month=month, cutoff=cutoff,
+        defaults={'late_count': count, 'minutes_late_total': minutes},
+    )
+
+
 def _check_arrival_anomalies(employee, scan_type, record_timestamp, user):
     """
     Shared helper called by both attendance_scan and attendance_manual.
@@ -1085,31 +1150,13 @@ def _check_arrival_anomalies(employee, scan_type, record_timestamp, user):
             employee, user,
             f"WRONG_SHIFT: {employee.duty} duty employee scanned {scan_type}"
         )
+        _recount_tardiness(employee, local_ts.date())
         return  # wrong-shift never counts toward tardiness
 
-    from .system_settings_views import get_cached_settings
-    cfg = get_cached_settings()
-    threshold_time = cfg.late_threshold_am if scan_type == 'AM_ARRIVAL' else cfg.late_threshold_pm
-    threshold_dt = local_ts.replace(
-        hour=threshold_time.hour, minute=threshold_time.minute, second=0, microsecond=0
-    )
-
-    if local_ts > threshold_dt:
-        minutes_late = int((local_ts - threshold_dt).total_seconds() // 60)
+    minutes_late = _minutes_late(local_ts, 'AM' if is_am_scan else 'PM')
+    if minutes_late > 0:
         _log_anomaly(employee, user, f"LATE_ARRIVAL: {minutes_late} min late")
-
-        year, month, cutoff = _cutoff_for_date(local_ts.date())
-        # Guarantee the row exists, then atomically increment (avoids read-then-write race)
-        EmployeeTardinessRecord.objects.get_or_create(
-            employee=employee, year=year, month=month, cutoff=cutoff,
-            defaults={'late_count': 0, 'minutes_late_total': 0},
-        )
-        EmployeeTardinessRecord.objects.filter(
-            employee=employee, year=year, month=month, cutoff=cutoff,
-        ).update(
-            late_count=F('late_count') + 1,
-            minutes_late_total=F('minutes_late_total') + minutes_late,
-        )
+    _recount_tardiness(employee, local_ts.date())
 
 
 @api_view(['POST'])
@@ -1255,7 +1302,7 @@ def attendance_scan(request):
             hour = now_local.hour
             
             if not has_am and not has_pm:
-                if hour >= 12:
+                if _arrival_session(employee, now_local) == 'PM':
                     scan_type = 'PM_ARRIVAL'
                     if hour >= 20:
                         anomaly_reason = f"Outside standard hours for PM — {now_local.strftime('%H:%M')}"
@@ -1316,29 +1363,9 @@ def attendance_scan(request):
                             .get(id=open_arrival.id)
                         )
 
-                        # ── Roll back any tardiness counted under the OLD type ──────
+                        # Late counts are recounted from the records below
+                        # (_check_arrival_anomalies -> _recount_tardiness).
                         old_ts = timezone.localtime(locked_arrival.timestamp)
-                        from .system_settings_views import get_cached_settings
-                        _cfg = get_cached_settings()
-                        _thr = _cfg.late_threshold_am if locked_arrival.scan_type == 'AM_ARRIVAL' else _cfg.late_threshold_pm
-                        old_threshold_dt = old_ts.replace(
-                            hour=_thr.hour, minute=_thr.minute,
-                            second=0, microsecond=0
-                        )
-                        old_is_am_scan  = (locked_arrival.scan_type == 'AM_ARRIVAL')
-                        old_duty_mismatch = (
-                            (employee.duty == 'AM' and not old_is_am_scan) or
-                            (employee.duty == 'PM' and old_is_am_scan)
-                        )
-                        if not old_duty_mismatch and old_ts > old_threshold_dt:
-                            mins_to_reverse = int((old_ts - old_threshold_dt).total_seconds() // 60)
-                            yr, mo, cut = _cutoff_for_date(old_ts.date())
-                            EmployeeTardinessRecord.objects.filter(
-                                employee=employee, year=yr, month=mo, cutoff=cut
-                            ).update(
-                                late_count=F('late_count') - 1,
-                                minutes_late_total=F('minutes_late_total') - mins_to_reverse
-                            )
 
                         # ── Delete stale WRONG_SHIFT / LATE_ARRIVAL anomalies ───────
                         arr_day_start = old_ts.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1705,28 +1732,7 @@ def attendance_manual(request):
     with transaction.atomic():
         from django.db.models import F, Q
         
-        # Roll back tardiness and clean up old anomalies before deleting the overwritten records
-        for old_rec in existing_records:
-            if old_rec.scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL'):
-                old_ts = timezone.localtime(old_rec.timestamp)
-                from .system_settings_views import get_cached_settings
-                _cfg = get_cached_settings()
-                _thr = _cfg.late_threshold_am if old_rec.scan_type == 'AM_ARRIVAL' else _cfg.late_threshold_pm
-                threshold_dt = old_ts.replace(hour=_thr.hour, minute=_thr.minute, second=0, microsecond=0)
-                
-                is_am = (old_rec.scan_type == 'AM_ARRIVAL')
-                duty_mismatch = (employee.duty == 'AM' and not is_am) or (employee.duty == 'PM' and is_am)
-                
-                if not duty_mismatch and old_ts > threshold_dt:
-                    mins_late = int((old_ts - threshold_dt).total_seconds() // 60)
-                    yr, mo, cut = _cutoff_for_date(old_ts.date())
-                    EmployeeTardinessRecord.objects.filter(
-                        employee=employee, year=yr, month=mo, cutoff=cut
-                    ).update(
-                        late_count=F('late_count') - 1,
-                        minutes_late_total=F('minutes_late_total') - mins_late
-                    )
-        
+        # Late counts are recounted from the records after the change (no add/subtract drift).
         AttendanceAnomaly.objects.filter(
             employee=employee,
             timestamp__gte=day_start,
@@ -1757,6 +1763,9 @@ def attendance_manual(request):
         # is a data-integrity hole. The check is honest about whatever time gets stored.
         if scan_type in ('AM_ARRIVAL', 'PM_ARRIVAL'):
             _check_arrival_anomalies(employee, scan_type, record_timestamp, request.user)
+        else:
+            # A departure overwrite can still remove an arrival-day record; keep counts true.
+            _recount_tardiness(employee, timezone.localtime(record_timestamp).date())
 
     # If linked to an anomaly, mark it resolved
     if linked_anomaly:
@@ -2052,7 +2061,13 @@ def attendance_tardiness(request):
 
     records_by_emp = {r.employee_id: r for r in qs}
     results = []
-    for emp in Employee.objects.select_related('user_profile').filter(is_active=True).order_by('name'):
+    emp_qs = Employee.objects.select_related('user_profile').filter(is_active=True).order_by('name')
+    if request.query_params.get('mine') in ('1', 'true'):
+        # Only the signed-in user's own employee record (empty if they have none,
+        # e.g. a standalone admin account). My Dashboard uses this.
+        own_id = getattr(getattr(request.user, 'profile', None), 'employee_id', None)
+        emp_qs = emp_qs.filter(id=own_id) if own_id else emp_qs.none()
+    for emp in emp_qs:
         r = records_by_emp.get(emp.id)
         absent_count, absent_details = _compute_absences(emp)
         results.append({
