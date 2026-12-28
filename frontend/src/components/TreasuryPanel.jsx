@@ -347,6 +347,89 @@ export function TreasuryActions({ canEditFunds, editUnlocked = false, onComplete
 
 // ─── "View Fund Logs" — visible to everyone, no permission gate ─────────────
 
+// ── Fund edit breakdown ─────────────────────────────────────────────────────
+// Description bullets look like "BATAD, MICHA EHLA (Jul 15): +PHP 20.00".
+// Group them by person so a batch edit reads as one row per person with a
+// subtotal, and the cutoffs as small chips, instead of the name repeated on
+// every line.
+function parseFundEditLine(line) {
+  const m = line.match(/^(.*)\s\(([^)]+)\):\s*[+-]?\s*PHP\s*([\d,]+(?:\.\d+)?)\s*$/);
+  if (!m) return { name: line, cutoff: null, amount: null };
+  return { name: m[1].trim(), cutoff: m[2].trim(), amount: Number(m[3].replace(/,/g, '')) };
+}
+
+function groupFundEditLines(lines) {
+  const byName = new Map();
+  lines.map(parseFundEditLine).forEach(it => {
+    if (!byName.has(it.name)) byName.set(it.name, { name: it.name, items: [], total: 0 });
+    const g = byName.get(it.name);
+    g.items.push(it);
+    g.total += it.amount || 0;
+  });
+  return [...byName.values()];
+}
+
+function FundEditGroup({ title, lines, sign }) {
+  if (!lines.length) return null;
+  const groups = groupFundEditLines(lines);
+  const total = groups.reduce((t, g) => t + g.total, 0);
+  const isAdd = sign === '+';
+  const accent = isAdd ? '#15803d' : '#b91c1c';
+  const chipBg = isAdd ? '#f0fdf4' : '#fef2f2';
+  const chipBorder = isAdd ? '#bbf7d0' : '#fecaca';
+  const money = (n) => `${sign}${peso(n)}`;
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: accent }}>
+          {title} · {groups.length} {groups.length === 1 ? 'person' : 'people'}, {lines.length} {lines.length === 1 ? 'payment' : 'payments'}
+        </span>
+        <span style={{ fontSize: 12, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>{money(total)}</span>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {groups.map(g => {
+          const amounts = new Set(g.items.map(i => i.amount));
+          const sameAmount = amounts.size === 1 && g.items[0].amount != null;
+          return (
+            <div key={g.name} style={{ padding: '8px 10px', borderRadius: 8, background: '#f8fafc', border: '1px solid #eef2f6' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'baseline' }}>
+                <span style={{ fontWeight: 600, color: '#1e293b', minWidth: 0, overflowWrap: 'anywhere' }}>{g.name}</span>
+                <span style={{ fontWeight: 700, color: accent, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{money(g.total)}</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                {g.items.map((it, i) => (
+                  <span key={i} style={{
+                    fontSize: 11, fontWeight: 600, padding: '2px 7px', borderRadius: 6,
+                    background: chipBg, border: `1px solid ${chipBorder}`, color: '#334155', whiteSpace: 'nowrap',
+                  }}>
+                    {it.cutoff || it.name}{!sameAmount && it.amount != null ? ` · ${peso(it.amount)}` : ''}
+                  </span>
+                ))}
+                {sameAmount && g.items.length > 1 && (
+                  <span style={{ fontSize: 11, color: '#64748b', alignSelf: 'center' }}>{peso(g.items[0].amount)} each</span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Card title. A fund edit description is a summary line plus one bullet per
+// changed payment; using all of it as the title made one huge paragraph.
+// The bullets are still listed under "Show Computation".
+function cardTitle(log) {
+  const isFundEdit = log.transaction_type === 'FUND_EDIT_ADD' || log.transaction_type === 'FUND_EDIT_SUB';
+  if (!isFundEdit) return log.description;
+  const changes = ((log.description || '').match(/\u2022/g) || []).length;
+  const net = log.transaction_type === 'FUND_EDIT_ADD' ? 'net added' : 'net subtracted';
+  return changes > 0
+    ? `Fund edit: ${changes} payment${changes === 1 ? '' : 's'} changed (${net})`
+    : `Fund edit (${net})`;
+}
+
 export function FundLogsButton() {
   const [open, setOpen] = useState(false);
   const [logs, setLogs] = useState([]);
@@ -592,8 +675,8 @@ export function FundLogsButton() {
 
               let actionLabel = 'Amount Deposited';
               if (log.transaction_type === 'WITHDRAWAL') actionLabel = 'Amount Disbursed';
-              else if (log.transaction_type === 'FUND_EDIT_ADD') actionLabel = 'Fund Edit (Added)';
-              else if (log.transaction_type === 'FUND_EDIT_SUB') actionLabel = 'Fund Edit (Subtracted)';
+              else if (log.transaction_type === 'FUND_EDIT_ADD') actionLabel = 'Net change (added minus removed)';
+              else if (log.transaction_type === 'FUND_EDIT_SUB') actionLabel = 'Net change (removed minus added)';
 
               // Type badge
               const typeBadge = {
@@ -613,8 +696,8 @@ export function FundLogsButton() {
                   >
                     {/* Left: Description and Serial No */}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: '#1e293b', lineHeight: 1.3 }}>
-                        {log.description}
+                      <div style={{ fontSize: 14, fontWeight: 700, color: '#1e293b', lineHeight: 1.3, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>
+                        {cardTitle(log)}
                       </div>
                       <div style={{ fontSize: 11, color: '#64748b' }}>
                         <span style={{ color: '#94a3b8' }}>Serial No:</span> {log.transaction_id}
@@ -698,39 +781,12 @@ export function FundLogsButton() {
                               <span>{peso(prevBalance)}</span>
                             </div>
 
-                            {/* Fund Edit breakdown */}
+                            {/* Fund Edit breakdown, grouped by person */}
                             {isFundEdit && (addedLines.length > 0 || retractedLines.length > 0) && (
                               <>
                                 <div style={{ borderTop: '1px dashed #e2e8f0', margin: '2px 0' }} />
-
-                                {addedLines.length > 0 && (
-                                  <div>
-                                    <div style={{ fontSize: 11, fontWeight: 700, color: '#15803d', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 4 }}>
-                                      Added
-                                    </div>
-                                    {addedLines.map((item, i) => (
-                                      <div key={i} style={{ display: 'flex', justifyContent: 'space-between', color: '#16a34a', paddingLeft: 8, marginBottom: 2 }}>
-                                        <span style={{ color: '#334155' }}>• {item.split(': ')[0]}</span>
-                                        <span style={{ fontWeight: 600 }}>{item.split(': ')[1] ?? ''}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {retractedLines.length > 0 && (
-                                  <div>
-                                    <div style={{ fontSize: 11, fontWeight: 700, color: '#b91c1c', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 4 }}>
-                                      Retracted
-                                    </div>
-                                    {retractedLines.map((item, i) => (
-                                      <div key={i} style={{ display: 'flex', justifyContent: 'space-between', color: '#dc2626', paddingLeft: 8, marginBottom: 2 }}>
-                                        <span style={{ color: '#334155' }}>• {item.split(': ')[0]}</span>
-                                        <span style={{ fontWeight: 600 }}>{item.split(': ')[1] ?? ''}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-
+                                <FundEditGroup title="Added" lines={addedLines} sign="+" />
+                                <FundEditGroup title="Removed" lines={retractedLines} sign="-" />
                                 <div style={{ borderTop: '1px dashed #e2e8f0', margin: '2px 0' }} />
                               </>
                             )}
@@ -769,9 +825,9 @@ export function FundLogsButton() {
                     </div>
                     <div>
                       <div style={{ fontSize: 16, fontWeight: 800, color: '#1e293b' }}>
-                        + {peso(summaryData.sa_contributions || 0)}
+                        {peso(summaryData.opening_balance ?? summaryData.sa_contributions ?? 0)}
                       </div>
-                      <div style={{ fontSize: 12, color: '#64748b' }}>SA Collections Baseline</div>
+                      <div style={{ fontSize: 12, color: '#64748b' }}>Starting balance</div>
                     </div>
                   </div>
                   <span style={{ fontSize: 11, fontWeight: 700, padding: '4px 10px', borderRadius: 12, background: '#e2e8f0', color: '#475569' }}>
@@ -779,7 +835,7 @@ export function FundLogsButton() {
                   </span>
                 </div>
                 <div style={{ fontSize: 13, color: '#475569', marginTop: 4, paddingLeft: 46 }}>
-                  Total of all active and past SA fund contributions across all years. This is the starting baseline before any manual deposits or withdrawals.
+                  SA collections already in the fund before the first logged transaction. The oldest log above starts from this amount.
                 </div>
               </div>
             )}
