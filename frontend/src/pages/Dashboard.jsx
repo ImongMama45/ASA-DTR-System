@@ -6,6 +6,8 @@ import {
 import {
   Users, FileText, WifiOff, FileSpreadsheet, Server, ChevronDown, Sun, Moon, Clock, Wallet, UserCheck, RefreshCw,
 } from 'lucide-react';
+import CountUp from '../components/CountUp';
+import { Skel, SkelChart, SkelKpis, SkelLines, SkelPeople, Loading } from '../components/Skeleton';
 import AttendanceStatsCard from '../components/AttendanceStatsCard';
 import HistoricalAttendanceTable from '../components/HistoricalAttendanceTable';
 import ListOfSAsModal from '../components/ListOfSAsModal';
@@ -37,7 +39,7 @@ export default function Dashboard({ isOnline, setPage }) {
   const [serverStats, setServerStats] = useState(null);
   const [analytics, setAnalytics] = useState(null);
   const [analyticsError, setAnalyticsError] = useState(false);
-  const [onlineUsers, setOnlineUsers] = useState([]);
+  const [onlineUsers, setOnlineUsers] = useState(null); // null until the first answer
   const [treasury, setTreasury] = useState(null);
   const [loading, setLoading] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -97,7 +99,7 @@ export default function Dashboard({ isOnline, setPage }) {
     try {
       const users = await fetchOnlineUsers();
       setOnlineUsers(Array.isArray(users) ? users : []);
-    } catch { /* offline */ }
+    } catch { setOnlineUsers(prev => prev || []); }
   }
 
   async function refreshNow() {
@@ -108,6 +110,7 @@ export default function Dashboard({ isOnline, setPage }) {
   }
 
   const a = analytics;
+  const firstLoad = isOnline && !a && !analyticsError;
   const am = a?.by_duty?.AM || { total: 0, on_time: 0, late: 0, wrong_shift: 0, not_in: 0 };
   const pm = a?.by_duty?.PM || { total: 0, on_time: 0, late: 0, wrong_shift: 0, not_in: 0 };
   const presentToday = am.on_time + am.late + pm.on_time + pm.late;
@@ -129,7 +132,7 @@ export default function Dashboard({ isOnline, setPage }) {
       )}
 
       {/* ── Hero: today ─────────────────────────────────────────────────── */}
-      {isOnline && !a && !analyticsError && <div className="db-skel" style={{ height: 150 }} />}
+      {firstLoad && <DashboardSkeleton />}
       {isOnline && analyticsError && !a && (
         <div className="alert alert-danger" style={{ margin: 0 }}>Could not load analytics. They will retry in 30 seconds.</div>
       )}
@@ -138,7 +141,7 @@ export default function Dashboard({ isOnline, setPage }) {
           <div>
             <p className="db-hero-date">{todayLabel} · Cutoff {cutoffLabel(a.cutoff)}</p>
             <div className="db-hero-figure">
-              <span className="db-hero-num">{presentToday}</span>
+              <span className="db-hero-num"><CountUp value={presentToday} /></span>
               <span className="db-hero-of">of {activeTotal} in today</span>
             </div>
             <p className="db-hero-caption">
@@ -174,13 +177,13 @@ export default function Dashboard({ isOnline, setPage }) {
         <div className="db-kpis">
           <div className="db-kpi">
             <span className="db-kpi-label"><UserCheck size={14} /> On-time rate</span>
-            <span className="db-kpi-value">{punctTotal ? `${onTimeRate}%` : '—'}</span>
+            <span className="db-kpi-value">{punctTotal ? <CountUp value={onTimeRate} format={v => `${v}%`} /> : '—'}</span>
             <span className="db-kpi-sub">{punctTotal ? `${a.punctuality.late} late of ${punctTotal} shifts this cutoff` : 'No shifts yet this cutoff'}</span>
             <div className="db-meter" aria-hidden="true"><span style={{ width: `${onTimeRate}%`, background: C.ontime }} /></div>
           </div>
           <div className="db-kpi">
             <span className="db-kpi-label"><Clock size={14} /> Hours rendered</span>
-            <span className="db-kpi-value">{hours.current.toLocaleString()}</span>
+            <span className="db-kpi-value"><CountUp value={hours.current} format={v => (Math.round(v * 10) / 10).toLocaleString()} /></span>
             <span className="db-kpi-sub">
               {hours.previous_same_point > 0
                 ? <><span className={hoursDelta >= 0 ? 'db-delta-up' : 'db-delta-down'}>{hoursDelta >= 0 ? '▲' : '▼'} {Math.abs(hoursDelta)}</span> vs same point last cutoff</>
@@ -195,7 +198,7 @@ export default function Dashboard({ isOnline, setPage }) {
           </div>
           <div className="db-kpi">
             <span className="db-kpi-label"><Wallet size={14} /> Fund balance</span>
-            <span className="db-kpi-value">{treasury ? peso(treasury.total_budget) : '—'}</span>
+            <span className="db-kpi-value">{treasury ? <CountUp value={treasury.total_budget} format={peso} /> : '—'}</span>
             <span className="db-kpi-sub">{serverStats ? `${serverStats.active_employees} active · ${serverStats.archived_employees} archived SAs` : ' '}</span>
           </div>
         </div>
@@ -216,12 +219,13 @@ export default function Dashboard({ isOnline, setPage }) {
       )}
 
       <div className="db-grid-3">
+        {firstLoad && <section className="db-card"><Skel w={150} h={15} style={{ marginBottom: 18 }} /><SkelChart h={190} /></section>}
         {a && <FundChart funds={a.funds} balance={treasury?.total_budget} />}
 
         {isOnline && (
           <ChartCard title="Online now" sub="Signed-in users, updated every 30 seconds"
-            actions={<span className="db-live">{onlineUsers.length} online</span>}>
-            {onlineUsers.length === 0 ? <div className="db-empty">No one else is online right now.</div> : (
+            actions={<span className="db-live">{onlineUsers ? `${onlineUsers.length} online` : 'Checking'}</span>}>
+            {!onlineUsers ? <SkelPeople rows={4} size={32} label="Loading who is online" /> : onlineUsers.length === 0 ? <div className="db-empty">No one else is online right now.</div> : (
               <ul className="db-online">
                 {onlineUsers.map(u => (
                   <li key={u.id}>
@@ -241,7 +245,7 @@ export default function Dashboard({ isOnline, setPage }) {
 
         <ChartCard title="Recent DTR batches" sub={`${batches.length} generated${serverStats ? ` · ${serverStats.total_batches} on the server` : ''}`}
           actions={<button className="db-btn-ghost" onClick={() => setPage('review')}>Open</button>}>
-          {loading ? <div className="db-empty">Loading…</div> : batches.length === 0 ? (
+          {loading ? <SkelLines rows={5} label="Loading batches" /> : batches.length === 0 ? (
             <div className="db-empty">
               <div>
                 <FileText size={28} color="#94a3b8" />
@@ -296,5 +300,26 @@ export default function Dashboard({ isOnline, setPage }) {
 
       {showSAsModal && <ListOfSAsModal onClose={() => setShowSAsModal(false)} />}
     </div>
+  );
+}
+
+/** Same blocks as the loaded page, so nothing jumps when the numbers arrive. */
+function DashboardSkeleton() {
+  return (
+    <>
+      <Loading label="Loading the dashboard" className="db-hero">
+        <div><Skel dark w={170} h={12} /><Skel dark w={130} h={46} r={8} style={{ margin: '12px 0' }} /><Skel dark w={150} h={12} /></div>
+        <div><Skel dark h={22} /><Skel dark h={22} style={{ margin: '14px 0' }} /><Skel dark w="70%" h={12} /></div>
+        <div className="db-hero-actions">{[0, 1, 2].map(i => <Skel key={i} dark w={140} h={34} r={8} />)}</div>
+      </Loading>
+      <div className="db-kpis"><SkelKpis /></div>
+      <div className="db-grid-2">
+        <section className="db-card"><Skel w={160} h={15} style={{ marginBottom: 18 }} /><SkelChart h={230} /></section>
+        <section className="db-card"><Skel w={120} h={15} style={{ marginBottom: 12 }} /><SkelLines rows={6} label="Loading lates" /></section>
+      </div>
+      <div className="db-grid-even">
+        {[0, 1].map(i => <section className="db-card" key={i}><Skel w={150} h={15} style={{ marginBottom: 18 }} /><SkelChart h={200} /></section>)}
+      </div>
+    </>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
+import { Loading, Skel } from './Skeleton';
 import { Plus, Minus, X, History, Loader2, AlertTriangle, ChevronDown, ChevronUp, Calculator } from 'lucide-react';
 import Toast from './Toast';
 
@@ -648,10 +649,15 @@ export function FundLogsButton() {
 
           {/* ── Log cards ── */}
           <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {loading && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#64748b', fontSize: 13 }}>
-                <Loader2 size={14} className="login-spinner" /> Loading…
-              </div>
+            {loading && logs.length === 0 && (
+              <Loading label="Loading fund logs" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {[0, 1, 2, 3].map(i => (
+                  <div key={i} style={{ borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc', padding: 16 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}><Skel w={90} h={20} r={10} /><Skel w={80} h={18} /></div>
+                    <Skel w="70%" h={13} style={{ marginTop: 14 }} /><Skel w="40%" h={11} style={{ marginTop: 8 }} />
+                  </div>
+                ))}
+              </Loading>
             )}
             {error && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#b91c1c', fontSize: 13 }}>

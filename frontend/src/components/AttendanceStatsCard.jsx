@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SkelTable } from './Skeleton';
 import { Activity, Clock, AlertTriangle, CalendarDays } from 'lucide-react';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
@@ -35,8 +36,8 @@ export default function AttendanceStatsCard() {
 
   if (loading) {
     return (
-      <div className="card" style={{ padding: 24, textAlign: 'center', color: '#94a3b8' }}>
-        Loading stats...
+      <div className="card" style={{ marginBottom: 24 }}>
+        <SkelTable rows={3} cols={4} label="Loading attendance overview" />
       </div>
     );
   }

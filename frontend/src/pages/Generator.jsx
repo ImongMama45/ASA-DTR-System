@@ -1,35 +1,25 @@
-import { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { getAllEmployees, saveBatch, seedEmployees, seedBatches } from '../db';
+import { useState } from 'react';
+import { saveBatch, seedBatches } from '../db';
 import {
   MONTH_NAMES, DAY_NAMES, getDatesInCutoff, getWeeks,
   getWeekIndex, workdaysInWeek, isWeekend, isSaturday,
-  generateTime, cutoffLabel, daysInMonth, formatUserId
+  generateTime, cutoffLabel, daysInMonth
 } from '../utils/dateUtils';
-import { fetchEmployees, fetchBatches, createServerBatch, fetchEmployeeAttendance, fetchDTREndpoint, setDTREndpoint, fetchEmployeeAttendanceRange } from '../hooks/useSync';
-import { AlertTriangle, Users, CalendarDays, CheckCircle2, Check, X, Calendar, Loader2, Zap, Gift, Flag, ChevronDown, ChevronUp, Info, Edit, Trash2, Globe } from 'lucide-react';
+import { fetchBatches, createServerBatch, fetchEmployeeAttendance, fetchDTREndpoint, setDTREndpoint, fetchEmployeeAttendanceRange } from '../hooks/useSync';
+import { Users, UserCheck, CalendarDays, CheckCircle2, Check, X, Calendar, Loader2, Zap, Flag, ChevronDown, ChevronUp, Edit, Globe, ScanLine, Wand2 } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 import { useAuth } from '../contexts/AuthContext';
+import { useEmployees } from '../hooks/useEmployees';
+import { Avatar, PageHero } from '../components/PageKit';
+import { SkelPeople } from '../components/Skeleton';
+import { todayLocal } from '../utils/people';
+import './Pages.css';
 
 export default function Generator({ onDone, isOnline }) {
   const { settings } = useAuth();
   const [step, setStep] = useState(1);
 
-  // Reuse the shared employees cache — instant if Employees tab was visited first.
-  // If not, reads IndexedDB immediately and syncs from server in background.
-  const { data: allEmployees = [] } = useQuery({
-    queryKey: ['employees', { isOnline }],
-    queryFn: async () => {
-      const localData = await getAllEmployees();
-      if (isOnline) {
-        fetchEmployees()
-          .then(list => seedEmployees(list))
-          .catch(() => { });
-      }
-      return localData;
-    },
-    staleTime: 1000 * 60 * 5,
-  });
+  const { employees: allEmployees, isLoading } = useEmployees(isOnline);
 
   const [employees, setEmployees] = useState([]);          // subset chosen in step 1
   const [selectedIds, setSelectedIds] = useState(new Set()); // for manual pick UI
@@ -66,7 +56,7 @@ export default function Generator({ onDone, isOnline }) {
   const [carryoverDeductionDays, setCarryoverDeductionDays] = useState({}); // { [empId]: [day, ...] }
   const [showEndpointModal, setShowEndpointModal] = useState(false); // endpoint date picker
   const [showConfirmFinishModal, setShowConfirmFinishModal] = useState(false); // finish confirm modal
-  const [endpointDate, setEndpointDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [endpointDate, setEndpointDate] = useState(() => todayLocal());
   // Tracks whether the secretary explicitly opened "Set Endpoint" and picked a date this session.
   // If false, Finish always saves today (the actual generation date), not the stale pre-filled reference.
   const [endpointManuallySet, setEndpointManuallySet] = useState(false);
@@ -76,7 +66,6 @@ export default function Generator({ onDone, isOnline }) {
   const [expandedCarryoverEmp, setExpandedCarryoverEmp] = useState(null); // empId of expanded details dropdown
   const [showDeductionPickerEmp, setShowDeductionPickerEmp] = useState(null); // empId of open override picker
   const [tempDeductDays, setTempDeductDays] = useState(null);
-  const [showDebugPanel, setShowDebugPanel] = useState(false);
   const [alertModal, setAlertModal] = useState({ open: false, title: '', message: '' });
   const [confirmActionModal, setConfirmActionModal] = useState({ open: false, title: '', message: '', onConfirm: null });
 
@@ -293,11 +282,11 @@ export default function Generator({ onDone, isOnline }) {
           if (existingEp?.endpoint_date) {
             setEndpointDate(existingEp.endpoint_date);
           } else {
-            setEndpointDate(new Date().toISOString().slice(0, 10));
+            setEndpointDate(todayLocal());
           }
         } catch {
           // 404 = first time generating this period; default to today.
-          setEndpointDate(new Date().toISOString().slice(0, 10));
+          setEndpointDate(todayLocal());
         }
         setEndpointManuallySet(false);
       }
@@ -358,7 +347,7 @@ export default function Generator({ onDone, isOnline }) {
 
       const totalRecords = empDTRs.reduce((sum, e) => sum + e.rows.filter(r => r.arrival || r.departure || r.pmArrival || r.pmDeparture).length, 0);
       if (totalRecords === 0) {
-        alert('Warning: No attendance logs found for the selected employees in this period. The generated DTRs will be mostly empty.');
+        setAlertModal({ open: true, title: 'No attendance found', message: 'None of the selected employees has a scan in this period, so their DTRs will be mostly empty. Check that the month and cutoff are right.' });
       }
 
       // ── Carryover: look up previous period's endpoint ────────────────────
@@ -478,11 +467,11 @@ export default function Generator({ onDone, isOnline }) {
       console.error(err);
       const msg = err.message || '';
       if (msg.includes('401') || msg.includes('Unauthorized')) {
-        alert('Authentication failed (401 Unauthorized). Your session may have expired. Please sign out and sign back in.');
+        setAlertModal({ open: true, title: 'Sign in again', message: 'Your session has expired. Sign out, sign back in, then try again.' });
       } else if (msg.includes('Failed to fetch') || msg.includes('Network')) {
-        alert('Network error. Please check your internet connection or ensure the server is running.');
+        setAlertModal({ open: true, title: 'No connection', message: 'The server could not be reached. Check your internet connection and try again.' });
       } else {
-        alert(`Failed to fetch from Live Attendance logs: ${msg}`);
+        setAlertModal({ open: true, title: 'Attendance could not be loaded', message: msg || 'Something went wrong while reading the attendance logs. Try again.' });
       }
     } finally {
       // Always clear the saving flag — button must never stay permanently disabled.
@@ -568,28 +557,33 @@ export default function Generator({ onDone, isOnline }) {
   const dates = weeks.flat();
 
   if (!allEmployees.length) return (
-    <div className="card">
-      <div className="alert alert-warning" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <AlertTriangle size={16} /> No employees found. Please add employees first before generating DTRs.
-      </div>
+    <div className="pg">
+      <PageHero title="Generate DTR" sub="Make the daily time records for one cutoff." />
+      {isLoading
+        ? <div className="card"><SkelPeople rows={7} badge label="Loading employees" /></div>
+        : <div className="card empty-state">No employees yet. Add them on the Employees page first, then come back here.</div>}
     </div>
   );
 
   // ── Step labels ───────────────────────────────────────────────────────────
 
-  const stepLabels = ['1. Select Employees', '2. Period', '3. Weekly Hours', '4. Attendance'];
+  const stepLabels = ['Employees', 'Period', 'Target hours', dtrSource === 'live' ? 'Clean up' : 'Attendance'];
+  const stepNow = step === 3.1 ? 4 : step;
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div>
+    <div className="pg">
+      <PageHero
+        title="Generate DTR"
+        sub={step === 1 ? 'Make the daily time records for one cutoff, in four steps.' : `${cutoffLabel(config.month, config.year, config.cutoff)}, ${employees.length} employee${employees.length !== 1 ? 's' : ''}`}
+      />
       <div className="wizard-steps">
         {stepLabels.map((s, i) => (
-          <div
-            key={i}
-            className={`wizard-step ${step === i + 1 ? 'active' : step > i + 1 ? 'done' : ''}`}
-          >
-            {s}
+          <div key={i} aria-current={stepNow === i + 1 ? 'step' : undefined}
+            className={`wizard-step ${stepNow === i + 1 ? 'active' : stepNow > i + 1 ? 'done' : ''}`}>
+            <span className="gen-step-n">{stepNow > i + 1 ? <Check size={13} strokeWidth={3} /> : i + 1}</span>
+            <span className="gen-step-label">{s}</span>
           </div>
         ))}
       </div>
@@ -597,30 +591,18 @@ export default function Generator({ onDone, isOnline }) {
       {/* ═══ STEP 1 — Choose employees ══════════════════════════════════════ */}
       {step === 1 && (
         <div className="card">
-          <div className="card-title">Step 1: Who are you making DTRs for?</div>
+          <h2 className="card-title">Who needs a DTR?</h2>
 
           {/* Mode picker — shown until a mode is chosen */}
           {!pickMode && (
-            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 8 }}>
-              <button
-                className="btn btn-primary"
-                style={{ flex: 1, minWidth: 160, padding: '20px 16px', fontSize: '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}
-                onClick={chooseModeAll}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Users size={18} /> All Employees</div>
-                <div style={{ fontSize: '0.75rem', fontWeight: 400, marginTop: 4, opacity: 0.85 }}>
-                  Generate DTR for everyone ({activeEmployees.length})
-                </div>
+            <div className="gen-choices">
+              <button type="button" className="gen-choice" onClick={chooseModeAll}>
+                <Users size={22} />
+                <span><strong>Everyone</strong><span>All {activeEmployees.length} active employees.</span></span>
               </button>
-              <button
-                className="btn btn-outline"
-                style={{ flex: 1, minWidth: 160, padding: '20px 16px', fontSize: '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}
-                onClick={chooseModeManual}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><CheckCircle2 size={18} /> Choose Manually</div>
-                <div style={{ fontSize: '0.75rem', fontWeight: 400, marginTop: 4, opacity: 0.85 }}>
-                  Pick specific employees
-                </div>
+              <button type="button" className="gen-choice" onClick={chooseModeManual}>
+                <UserCheck size={22} />
+                <span><strong>Choose employees</strong><span>Pick only the people you need.</span></span>
               </button>
             </div>
           )}
@@ -628,25 +610,20 @@ export default function Generator({ onDone, isOnline }) {
           {/* All mode — show confirmation */}
           {pickMode === 'all' && (
             <>
-              <div className="alert alert-success" style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <CheckCircle2 size={16} /> All <strong>{activeEmployees.length}</strong> active employee(s) selected.
-              </div>
+              <p className="pg-card-sub">All <strong>{activeEmployees.length}</strong> active employees are included.</p>
               <div className="emp-list" style={{ maxHeight: 320, overflowY: 'auto' }}>
                 {activeEmployees.map(emp => (
-                  <div className="emp-item" key={emp.id} style={{ opacity: 0.85 }}>
-                    <div className="emp-avatar">{emp.name.split(' ').map(w => w[0]).join('').slice(0, 2)}</div>
-                    <div style={{ flex: 1 }}>
-                      <div className="emp-name">{emp.name}</div>
-                      <span className={`badge badge-${emp.duty.toLowerCase()}`}>{emp.duty} Duty</span>
-                    </div>
-                    <span style={{ fontSize: 18, color: 'var(--color-success, #22c55e)' }}><Check size={18} /></span>
+                  <div className="emp-item" key={emp.id}>
+                    <Avatar name={emp.name} src={emp.profile_pic} />
+                    <div className="emp-name" style={{ flex: 1 }}>{emp.name}</div>
+                    <span className={`badge badge-${emp.duty.toLowerCase()}`}>{emp.duty} duty</span>
                   </div>
                 ))}
               </div>
               <div className="btn-row" style={{ marginTop: 16 }}>
-                <button className="btn btn-secondary" onClick={() => { setPickMode(null); setSelectedIds(new Set()); }}>← Change</button>
+                <button className="btn btn-secondary" onClick={() => { setPickMode(null); setSelectedIds(new Set()); }}>Back</button>
                 <button className="btn btn-primary" onClick={proceedFromStep1}>
-                  Next: Set Period →
+                  Continue to period
                 </button>
               </div>
             </>
@@ -655,35 +632,16 @@ export default function Generator({ onDone, isOnline }) {
           {/* Manual mode — multi-select list */}
           {pickMode === 'manual' && (
             <>
-              <div style={{ display: 'flex', gap: 12, margin: '12px 0 8px' }}>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="Search by name..."
-                  value={searchTerm}
-                  onChange={e => setSearchTerm(e.target.value)}
-                  style={{ flex: 1, padding: '8px 12px', fontSize: '0.9rem' }}
-                />
-                <select
-                  className="form-select"
-                  value={filterDuty}
-                  onChange={e => setFilterDuty(e.target.value)}
-                  style={{ width: 140, padding: '8px 12px', fontSize: '0.9rem' }}
-                >
-                  <option value="ALL">All Duties</option>
-                  <option value="AM">AM Duty</option>
-                  <option value="PM">PM Duty</option>
+              <div className="pg-toolbar" style={{ marginBottom: 12 }}>
+                <input type="search" className="form-input" placeholder="Search by name" aria-label="Search employees" value={searchTerm}
+                  onChange={e => setSearchTerm(e.target.value)} style={{ flex: '1 1 200px', width: 'auto' }} />
+                <select className="form-select" aria-label="Filter by duty" value={filterDuty} onChange={e => setFilterDuty(e.target.value)}>
+                  <option value="ALL">All duties</option>
+                  <option value="AM">AM duty</option>
+                  <option value="PM">PM duty</option>
                 </select>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <span style={{ fontSize: '0.85rem', color: '#555' }}>
-                  {selectedIds.size} / {activeEmployees.length} selected
-                </span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn btn-sm btn-outline" onClick={selectAll}>Select All Shown</button>
-                  <button className="btn btn-sm btn-outline" onClick={deselectAll}>Deselect Shown</button>
-                </div>
+                <button type="button" className="btn btn-outline" onClick={selectAll}>Select all shown</button>
+                <button type="button" className="btn btn-outline" onClick={deselectAll}>Clear shown</button>
               </div>
 
               <div
@@ -693,52 +651,27 @@ export default function Generator({ onDone, isOnline }) {
                 {filteredEmployees.map(emp => {
                   const active = selectedIds.has(emp.id);
                   return (
-                    <div
-                      key={emp.id}
-                      className="emp-item"
-                      onClick={() => toggleSelect(emp.id)}
-                      style={{
-                        cursor: 'pointer',
-                        border: `2px solid ${active ? 'var(--color-success, #22c55e)' : 'transparent'}`,
-                        background: active ? 'var(--color-success-bg, #f0fdf4)' : undefined,
-                        borderRadius: 8,
-                        transition: 'border-color 0.15s, background 0.15s',
-                        userSelect: 'none',
-                      }}
-                    >
-                      {/* Checkbox visual */}
-                      <div style={{
-                        width: 22, height: 22, borderRadius: 6, flexShrink: 0,
-                        border: `2px solid ${active ? 'var(--color-success, #22c55e)' : '#ccc'}`,
-                        background: active ? 'var(--color-success, #22c55e)' : '#fff',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        color: '#fff',
-                        transition: 'all 0.15s',
-                      }}>
-                        {active ? <Check size={14} strokeWidth={3} /> : ''}
-                      </div>
-
-                      <div className="emp-avatar" style={{ margin: '0 4px' }}>
-                        {emp.name.split(' ').map(w => w[0]).join('').slice(0, 2)}
-                      </div>
-                      <div style={{ flex: 1 }}>
-                        <div className="emp-name">{emp.name}</div>
-                        <span className={`badge badge-${emp.duty.toLowerCase()}`}>{emp.duty} Duty</span>
-                        {emp.start && <span style={{ marginLeft: 8, fontSize: '0.75rem', color: '#666' }}>Since {emp.start}</span>}
-                      </div>
-                    </div>
+                    <label key={emp.id} className={`emp-item ${active ? 'picked' : ''}`} style={{ cursor: 'pointer' }}>
+                      <input type="checkbox" checked={active} onChange={() => toggleSelect(emp.id)} />
+                      <Avatar name={emp.name} src={emp.profile_pic} />
+                      <span style={{ flex: 1 }}>
+                        <span className="emp-name">{emp.name}</span>
+                        {emp.start && <span className="pg-sub" style={{ display: 'block' }}>Since {emp.start}</span>}
+                      </span>
+                      <span className={`badge badge-${emp.duty.toLowerCase()}`}>{emp.duty} duty</span>
+                    </label>
                   );
                 })}
               </div>
 
               <div className="btn-row" style={{ marginTop: 16 }}>
-                <button className="btn btn-secondary" onClick={() => { setPickMode(null); setSelectedIds(new Set()); }}>← Change</button>
+                <button className="btn btn-secondary" onClick={() => { setPickMode(null); setSelectedIds(new Set()); }}>Back</button>
                 <button
                   className="btn btn-primary"
                   onClick={proceedFromStep1}
                   disabled={selectedIds.size === 0}
                 >
-                  Next: Set Period → {selectedIds.size > 0 && `(${selectedIds.size} selected)`}
+                  Continue with {selectedIds.size} selected
                 </button>
               </div>
             </>
@@ -749,7 +682,7 @@ export default function Generator({ onDone, isOnline }) {
       {/* ═══ STEP 2 — Period ════════════════════════════════════════════════ */}
       {step === 2 && (
         <div className="card">
-          <div className="card-title">Step 2: Select Period</div>
+          <h2 className="card-title">Which cutoff?</h2>
           <div className="form-grid-3">
             <div className="form-group">
               <label className="form-label">Month</label>
@@ -767,37 +700,35 @@ export default function Generator({ onDone, isOnline }) {
               <label className="form-label">Cutoff</label>
               <select className="form-select" value={config.cutoff}
                 onChange={e => { setConfig(c => ({ ...c, cutoff: +e.target.value })); setGlobalHolidays(new Set()); }}>
-                <option value={1}>1 – 15</option>
-                <option value={16}>16 – 31</option>
+                <option value={1}>1 to 15</option>
+                <option value={16}>16 to end of month</option>
               </select>
             </div>
           </div>
-          <div className="alert alert-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-            <div>
-              Period: <strong>{cutoffLabel(config.month, config.year, config.cutoff)}</strong>
-              &nbsp;·&nbsp; {employees.length} employee(s) selected
-            </div>
-            <button className="btn btn-sm btn-outline" style={{ background: '#fff' }} onClick={() => setShowHolidayModal(true)}>
-              🗓 Set Holidays
+          <div className="pg-box gen-note-row">
+            <span>
+              <strong>Holidays</strong>
+              <span className="pg-hint" style={{ marginTop: 0 }}>{globalHolidays.size ? `No duty on ${[...globalHolidays].sort((a, b) => a - b).join(', ')}.` : 'None set for this period.'}</span>
+            </span>
+            <button type="button" className="btn btn-outline" onClick={() => setShowHolidayModal(true)}><CalendarDays size={16} /> Set holidays</button>
+          </div>
+
+          <h3 className="pg-h3" style={{ margin: '22px 0 10px' }}>Where should the times come from?</h3>
+          <div className="gen-choices">
+            <button type="button" className="gen-choice" onClick={fetchLiveData} disabled={saving || !isOnline}>
+              {saving ? <Loader2 size={22} className="spin" /> : <ScanLine size={22} />}
+              <span>
+                <strong>{saving ? 'Loading attendance…' : 'Attendance logs'}</strong>
+                <span>{isOnline ? 'Use the actual QR scans, then review them.' : 'Needs an internet connection.'}</span>
+              </span>
+            </button>
+            <button type="button" className="gen-choice" onClick={proceedToStep3} disabled={saving}>
+              <Wand2 size={22} />
+              <span><strong>Simulated times</strong><span>Fill in times from the target hours. No scans are used.</span></span>
             </button>
           </div>
-          <div className="btn-row" style={{ marginTop: 24, justifyContent: 'space-between' }}>
-            <button className="btn btn-secondary" onClick={() => setStep(1)} disabled={saving}>← Back</button>
-            <div style={{ display: 'flex', gap: 12 }}>
-              <button
-                className="btn btn-primary"
-                style={{ background: '#3b82f6', border: 'none', display: 'flex', alignItems: 'center', gap: 6 }}
-                onClick={fetchLiveData}
-                disabled={saving || !isOnline}
-                title={!isOnline ? "Live Attendance requires an internet connection" : ""}
-              >
-                {saving ? <Loader2 size={16} className="spin" /> : <Calendar size={16} />}
-                {saving ? 'Fetching...' : 'From Attendance Logs'}
-              </button>
-              <button className="btn btn-primary" onClick={proceedToStep3} disabled={saving}>
-                Next: AI Simulated →
-              </button>
-            </div>
+          <div className="btn-row">
+            <button type="button" className="btn btn-secondary" onClick={() => setStep(1)} disabled={saving}>Back</button>
           </div>
         </div>
       )}
@@ -805,10 +736,8 @@ export default function Generator({ onDone, isOnline }) {
       {/* ═══ STEP 3 — Weekly Hours ══════════════════════════════════════════ */}
       {step === 3 && (
         <div className="card">
-          <div className="card-title">Step 3: Daily Target Hours</div>
-          <div className="alert alert-info">
-            Weeks are grouped <strong>Monday → Sunday</strong>. Set the daily target working hours for each week.
-          </div>
+          <h2 className="card-title">Hours per day</h2>
+          <p className="pg-card-sub">Set how many hours a day of duty should have in each week. Weeks run Monday to Sunday.</p>
           {weeks.map((w, i) => {
             const wStart = w[0].getDate();
             const wEnd = w[w.length - 1].getDate();
@@ -816,18 +745,18 @@ export default function Generator({ onDone, isOnline }) {
             return (
               <div className="week-row" key={i}>
                 <label>Week {i + 1}</label>
-                <span className="week-dates">Days {wStart}–{wEnd} &nbsp;({wd} workday{wd !== 1 ? 's' : ''})</span>
+                <span className="week-dates">{wStart === wEnd ? `Day ${wStart}` : `Days ${wStart} to ${wEnd}`}, {wd} workday{wd !== 1 ? 's' : ''}</span>
                 <input type="number" className="form-input" value={weekHours[i]} min={0} max={24}
-                  style={{ width: 72 }}
+                  aria-label={`Hours a day in week ${i + 1}`}
                   onChange={e => setWeekHours(h => { const n = [...h]; n[i] = +e.target.value; return n; })} />
-                <span style={{ fontSize: 12, color: '#555' }}>hrs/day</span>
+                <span className="pg-sub">hours a day</span>
               </div>
             );
           })}
           <div className="btn-row">
-            <button className="btn btn-secondary" onClick={() => setStep(2)}>← Back</button>
+            <button className="btn btn-secondary" onClick={() => setStep(2)}>Back</button>
             <button className="btn btn-primary" onClick={() => dtrSource === 'live' ? setStep(3.1) : setStep(4)}>
-              Next: {dtrSource === 'live' ? 'Clean up →' : 'Enter Attendance →'}
+              {dtrSource === 'live' ? 'Continue to clean up' : 'Continue to attendance'}
             </button>
           </div>
         </div>
@@ -836,25 +765,20 @@ export default function Generator({ onDone, isOnline }) {
       {/* ═══ STEP 3.1 — Cleanup (Live Data Only) ════════════════════════════ */}
       {step === 3.1 && liveDTRs[cleanupEmpIdx] && (
         <div className="card">
-          <div className="card-title">Step 3.1: Clean up Attendance</div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 2 }}>
-            <span><strong>{liveDTRs[cleanupEmpIdx].emp.name}</strong></span>
-            <span>{cleanupEmpIdx + 1} / {liveDTRs.length}</span>
+          <h2 className="card-title">Check the scanned times</h2>
+          <div className="gen-note-row pg-muted">
+            <span>Employee {cleanupEmpIdx + 1} of {liveDTRs.length}</span>
           </div>
           <div className="progress-bar">
-            <div className="progress-fill" style={{ width: `${((cleanupEmpIdx) / liveDTRs.length) * 100}%` }} />
+            <div className="progress-fill" style={{ width: `${((cleanupEmpIdx + 1) / liveDTRs.length) * 100}%` }} />
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '10px 0' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div className="emp-avatar" style={{ width: 32, height: 32, fontSize: 11 }}>
-                {liveDTRs[cleanupEmpIdx].emp.name.split(' ').map(w => w[0]).join('').slice(0, 2)}
-              </div>
-              <div>
-                <strong>{liveDTRs[cleanupEmpIdx].emp.name}</strong>
-                <span className={`badge badge-${liveDTRs[cleanupEmpIdx].emp.duty.toLowerCase()}`} style={{ marginLeft: 8 }}>{liveDTRs[cleanupEmpIdx].emp.duty} Duty</span>
-              </div>
+          <div className="gen-person">
+            <div>
+              <Avatar name={liveDTRs[cleanupEmpIdx].emp.name} src={liveDTRs[cleanupEmpIdx].emp.profile_pic} />
+              <strong>{liveDTRs[cleanupEmpIdx].emp.name}</strong>
+              <span className={`badge badge-${liveDTRs[cleanupEmpIdx].emp.duty.toLowerCase()}`}>{liveDTRs[cleanupEmpIdx].emp.duty} duty</span>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div>
               {(() => {
                 const hasAnyAnomaly = liveDTRs[cleanupEmpIdx].rows.some(row => {
                   if (row.status === 'weekend' || row.status === 'holiday' || row.carryover) return false;
@@ -905,11 +829,6 @@ export default function Generator({ onDone, isOnline }) {
                 return (
                   <button
                     className="btn btn-sm btn-primary"
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px',
-                      opacity: hasAnyAnomaly ? 1 : 0.5,
-                      cursor: hasAnyAnomaly ? 'pointer' : 'not-allowed'
-                    }}
                     disabled={!hasAnyAnomaly}
                     onClick={() => {
                       const newDTRs = [...liveDTRs];
@@ -1034,73 +953,37 @@ export default function Generator({ onDone, isOnline }) {
                       });
                       setLiveDTRs(newDTRs);
                     }}>
-                    <Zap size={14} fill="currentColor" /> Fix All
+                    <Zap size={14} fill="currentColor" /> Fix all
                   </button>
                 )
               })()}
-              <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => { setBonusModalScope('single'); setShowBonusModal(true); }}>
-                <Edit size={14} /> Edit Duty
+              <button className="btn btn-sm btn-outline" onClick={() => { setBonusModalScope('single'); setShowBonusModal(true); }}>
+                <Edit size={14} /> Edit days
               </button>
-              <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => { setBonusModalScope('global'); setShowBonusModal(true); }}>
-                <Globe size={14} /> Global Edit Duty
+              <button className="btn btn-sm btn-outline" onClick={() => { setBonusModalScope('global'); setShowBonusModal(true); }}>
+                <Globe size={14} /> Edit days for everyone
               </button>
-              <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', background: '#fff' }} onClick={() => setShowEndpointModal(true)}>
+              <button className="btn btn-sm btn-outline" onClick={() => setShowEndpointModal(true)}>
                 <Calendar size={14} />
-                {endpointDate ? `Endpoint: ${new Date(endpointDate).toLocaleDateString()}` : 'Set Endpoint'}
+                {endpointDate ? `Endpoint: ${new Date(endpointDate).toLocaleDateString()}` : 'Set endpoint'}
               </button>
 
             </div>
           </div>
 
-          {/* ── TEMP DEBUG PANEL — remove once carryover testing is done ── */}
-          <div style={{ marginBottom: 10 }}>
-            <button
-              className="btn btn-sm btn-outline"
-              style={{ fontSize: 10, padding: '3px 8px' }}
-              onClick={() => setShowDebugPanel(v => !v)}
-            >
-              {showDebugPanel ? 'Hide' : 'Show'} Debug Info
-            </button>
-            {showDebugPanel && (
-              <pre style={{
-                marginTop: 6, padding: 10, background: '#0f172a', color: '#e2e8f0',
-                fontSize: 11, borderRadius: 6, overflowX: 'auto', maxHeight: 300,
-              }}>
-                {JSON.stringify({
-                  currentPeriod: config,
-                  prevCutoffLookedUp: getPrevCutoff(),
-                  prevEndpoint,
-                  carryoverAbsences,
-                  carryoverDeductionDays,
-                  currentEmployeeId: liveDTRs[cleanupEmpIdx]?.emp?.id,
-                  currentEmployeeIdFormatted: (() => {
-                    const emp = liveDTRs[cleanupEmpIdx]?.emp;
-                    return emp ? formatUserId(emp.id, emp.duty, emp.date_hired) : null;
-                  })(),
-                  currentEmployeeName: liveDTRs[cleanupEmpIdx]?.emp?.name,
-                }, null, 2)}
-              </pre>
-            )}
-          </div>
-
           {/* ── Carryover/Endpoint Banner ── */}
           {prevEndpoint && (
-            <div style={{
-              background: '#fefce8', border: '1px solid #fde047', borderRadius: 8,
-              padding: '10px 14px', marginBottom: 10, display: 'flex', alignItems: 'center',
-              justifyContent: 'space-between', gap: 8, fontSize: 12,
-            }}>
+            <div className="gen-note gen-note-row">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Flag size={14} style={{ color: '#ca8a04', flexShrink: 0 }} />
+                <Flag size={14} style={{ flexShrink: 0 }} />
                 <span>
-                  <strong>Last Endpoint:</strong>{' '}
+                  <strong>Last endpoint:</strong>{' '}
                   {new Date(prevEndpoint.endpoint_date + 'T00:00:00').toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' })}
-                  {' '}<span style={{ color: '#78716c' }}>({prevEndpoint.year}/{String(prevEndpoint.month).padStart(2, '0')} cutoff {prevEndpoint.cutoff})</span>
+                  {' '}(for {cutoffLabel(prevEndpoint.month, prevEndpoint.year, prevEndpoint.cutoff)})
                 </span>
               </div>
               <button
                 className="btn btn-sm btn-outline"
-                style={{ fontSize: 11, padding: '4px 10px', borderColor: '#ca8a04', color: '#ca8a04' }}
                 onClick={() => {
                   setEditEndpointDate(prevEndpoint.endpoint_date);
                   setShowEditEndpointModal(true);
@@ -1120,47 +1003,42 @@ export default function Generator({ onDone, isOnline }) {
             const deductDays = carryoverDeductionDays[empId] || [];
             const isExpanded = expandedCarryoverEmp === empId;
             return (
-              <div style={{
-                background: '#fefce8', border: '1px solid #fde047', borderRadius: 8,
-                padding: '10px 14px', marginBottom: 10, fontSize: 12,
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ color: '#92400e', fontWeight: 600 }}>
-                    ⚠ This person has been deducted <strong>{co.count} day{co.count !== 1 ? 's' : ''}</strong> because of an absent on the previous cutoff.
+              <div className="gen-note">
+                <div className="gen-note-row">
+                  <span>
+                    <strong>{co.count} day{co.count !== 1 ? 's' : ''}</strong> deducted here for absences after the last DTR was made.
                   </span>
                   <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                     <button
                       className="btn btn-sm btn-outline"
-                      style={{ fontSize: 10, padding: '3px 8px', borderColor: '#b45309', color: '#b45309', display: 'flex', alignItems: 'center', gap: 4 }}
                       onClick={() => setExpandedCarryoverEmp(isExpanded ? null : empId)}
                     >
-                      {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />} <Info size={12} /> Details
+                      {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />} Details
                     </button>
                     <button
                       className="btn btn-sm btn-outline"
-                      style={{ fontSize: 10, padding: '3px 8px', borderColor: '#b45309', color: '#b45309' }}
                       onClick={() => {
                         setShowDeductionPickerEmp(empId);
                         setTempDeductDays(new Set(carryoverDeductionDays[empId] || []));
                       }}
                     >
-                      Override
+                      Change days
                     </button>
                   </div>
                 </div>
                 {isExpanded && (
-                  <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid #fde047' }}>
-                    <div style={{ marginBottom: 6, color: '#78350f', fontWeight: 600 }}>Absent on previous cutoff (gap period):</div>
+                  <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid #f3dfaa' }}>
+                    <div style={{ marginBottom: 6, fontWeight: 600 }}>Absent on:</div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                       {co.dates.map(d => (
-                        <span key={d} style={{ background: '#fef3c7', border: '1px solid #fde047', borderRadius: 6, padding: '2px 8px', fontSize: 11 }}>
+                        <span key={d} className="badge" style={{ background: '#fff' }}>
                           {new Date(d + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}
                         </span>
                       ))}
                     </div>
                     {deductDays.length > 0 && (
-                      <div style={{ marginTop: 6, color: '#78350f' }}>
-                        Deducted from current cutoff: <strong>{deductDays.map(d => `Day ${d}`).join(', ')}</strong>
+                      <div style={{ marginTop: 6 }}>
+                        Taken from this cutoff: <strong>{deductDays.map(d => `day ${d}`).join(', ')}</strong>
                       </div>
                     )}
                   </div>
@@ -1169,21 +1047,17 @@ export default function Generator({ onDone, isOnline }) {
             );
           })()}
 
-          <div className="alert alert-info" style={{ fontSize: 11 }}>
-            Review scanned times. Red rows indicate anomalies. Click <strong>Fix</strong> to normalize them to the Weekly Hours target.
-            <br />
-            Rows marked with <strong>Carryover ↩</strong> are automatically marked as absent to pay back absences from the previous period's gap.
-          </div>
+          <p className="pg-muted">Rows in red need a look. Fix adjusts that day to the target hours. Rows marked Carryover pay back an absence from the previous cutoff.</p>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 16 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '40px 60px 60px 60px 60px 1fr 60px', gap: 8, fontSize: 10, fontWeight: 600, color: '#666', borderBottom: '1px solid #eee', paddingBottom: 4 }}>
+          <div className="gen-log">
+            <div className="gen-log-row gen-log-head">
               <div>Day</div>
-              <div>AM In</div>
-              <div>AM Out</div>
-              <div>PM In</div>
-              <div>PM Out</div>
-              <div>Flags</div>
-              <div>Action</div>
+              <div>AM in</div>
+              <div>AM out</div>
+              <div>PM in</div>
+              <div>PM out</div>
+              <div>Notes</div>
+              <div />
             </div>
 
             {liveDTRs[cleanupEmpIdx].rows.map((row, rIdx) => {
@@ -1375,32 +1249,26 @@ export default function Generator({ onDone, isOnline }) {
               };
 
               return (
-                <div key={row.day} style={{
-                  display: 'grid', gridTemplateColumns: '40px 60px 60px 60px 60px 1fr 60px', gap: 8, alignItems: 'center', fontSize: 12, padding: '6px 0',
-                  background: row.carryover ? '#fffbeb' : hasAnomaly ? '#fef2f2' : displayRow.isBonusPreview ? '#f0fdf4' : 'transparent',
-                  borderBottom: '1px solid #f5f5f5',
-                  borderLeft: row.carryover ? '3px solid #f59e0b' : 'none',
-                  paddingLeft: row.carryover ? 5 : 0,
-                }}>
-                  <div style={{ fontWeight: 600 }}>{row.day}</div>
-                  <div style={{ color: displayRow.isBonusPreview ? '#16a34a' : 'inherit' }}>{displayRow.arrival || '--'}</div>
-                  <div style={{ color: displayRow.isBonusPreview ? '#16a34a' : 'inherit' }}>{displayRow.departure || '--'}</div>
-                  <div style={{ color: displayRow.isBonusPreview ? '#16a34a' : 'inherit' }}>{displayRow.pmArrival || '--'}</div>
-                  <div style={{ color: displayRow.isBonusPreview ? '#16a34a' : 'inherit' }}>{displayRow.pmDeparture || '--'}</div>
+                <div key={row.day} className={`gen-log-row ${row.carryover ? 'carry' : hasAnomaly ? 'bad' : displayRow.isBonusPreview ? 'bonus' : ''}`}>
+                  <div><strong>{row.day}</strong> <span className="pg-sub">{DAY_NAMES[date.getDay()]}</span></div>
+                  <div>{displayRow.arrival || <span className="pg-sub">–</span>}</div>
+                  <div>{displayRow.departure || <span className="pg-sub">–</span>}</div>
+                  <div>{displayRow.pmArrival || <span className="pg-sub">–</span>}</div>
+                  <div>{displayRow.pmDeparture || <span className="pg-sub">–</span>}</div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {displayRow.isBonusPreview && <span className="badge badge-success" style={{ fontSize: 9 }}>Bonus Day Preview</span>}
-                    {row.carryover && <span className="badge" style={{ fontSize: 9, background: '#fef3c7', color: '#92400e', border: '1px solid #fde047' }}>Carryover ↩</span>}
-                    {isWrongShift && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning" style={{ fontSize: 9 }}>Wrong Shift</span>}
-                    {isLate && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-error" style={{ fontSize: 9 }}>Late</span>}
-                    {isUndertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning" style={{ fontSize: 9 }}>Undertime</span>}
-                    {isOvertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning" style={{ fontSize: 9 }}>Overtime</span>}
+                    {displayRow.isBonusPreview && <span className="badge badge-success">Added day</span>}
+                    {row.carryover && <span className="badge" style={{ background: '#fff0cc', color: '#75510a' }}>Carryover</span>}
+                    {isWrongShift && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Wrong shift</span>}
+                    {isLate && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-error">Late</span>}
+                    {isUndertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Undertime</span>}
+                    {isOvertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Overtime</span>}
                   </div>
                   <div>
                     {hasAnomaly && !row.carryover && !displayRow.isBonusPreview && (
-                      <button className="btn btn-sm btn-outline" style={{ borderColor: '#ef4444', color: '#ef4444', padding: '2px 8px', fontSize: 10 }} onClick={handleFix}>Fix</button>
+                      <button className="btn btn-sm btn-outline" onClick={handleFix}>Fix</button>
                     )}
                     {row.carryover && (
-                      <button className="btn btn-sm btn-outline" style={{ borderColor: '#f59e0b', color: '#f59e0b', padding: '2px 8px', fontSize: 10 }} onClick={handleRemoveCarryover}>Remove</button>
+                      <button className="btn btn-sm btn-outline" onClick={handleRemoveCarryover}>Remove</button>
                     )}
                   </div>
                 </div>
@@ -1410,15 +1278,15 @@ export default function Generator({ onDone, isOnline }) {
 
           <div className="btn-row" style={{ marginTop: 24 }}>
             {cleanupEmpIdx > 0
-              ? <button className="btn btn-secondary" onClick={() => setCleanupEmpIdx(i => i - 1)}>← Prev</button>
-              : <button className="btn btn-secondary" onClick={() => setStep(3)}>← Back</button>
+              ? <button className="btn btn-secondary" onClick={() => setCleanupEmpIdx(i => i - 1)}>Previous employee</button>
+              : <button className="btn btn-secondary" onClick={() => setStep(3)}>Back</button>
             }
             {cleanupEmpIdx < liveDTRs.length - 1 && (
-              <button className="btn btn-primary" onClick={() => setCleanupEmpIdx(i => i + 1)}>Next Employee →</button>
+              <button className="btn btn-primary" onClick={() => setCleanupEmpIdx(i => i + 1)}>Next employee</button>
             )}
             {cleanupEmpIdx === liveDTRs.length - 1 && (
-              <button className="btn btn-success" onClick={finishLiveSaved} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {saving ? <><Loader2 size={16} className="login-spinner" /> Generating…</> : <><CheckCircle2 size={16} /> Finish & Generate DTRs</>}
+              <button className="btn btn-success" onClick={finishLiveSaved} disabled={saving}>
+                {saving ? <><Loader2 size={16} className="spin" /> Saving…</> : <><CheckCircle2 size={16} /> Finish and save DTRs</>}
               </button>
             )}
           </div>
@@ -1428,26 +1296,19 @@ export default function Generator({ onDone, isOnline }) {
       {/* ═══ STEP 4 — Attendance ════════════════════════════════════════════ */}
       {step === 4 && emp && (
         <div className="card">
-          <div className="card-title">Step 4: Attendance Input</div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 2 }}>
-            <span><strong>{emp.name}</strong></span>
-            <span>{empIdx + 1} / {employees.length}</span>
-          </div>
+          <h2 className="card-title">Mark absences</h2>
+          <div className="pg-muted">Employee {empIdx + 1} of {employees.length}</div>
           <div className="progress-bar">
-            <div className="progress-fill" style={{ width: `${(empIdx / employees.length) * 100}%` }} />
+            <div className="progress-fill" style={{ width: `${((empIdx + 1) / employees.length) * 100}%` }} />
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '10px 0' }}>
-            <div className="emp-avatar" style={{ width: 32, height: 32, fontSize: 11 }}>
-              {emp.name.split(' ').map(w => w[0]).join('').slice(0, 2)}
-            </div>
+          <div className="gen-person">
             <div>
+              <Avatar name={emp.name} src={emp.profile_pic} />
               <strong>{emp.name}</strong>
-              <span className={`badge badge-${emp.duty.toLowerCase()}`} style={{ marginLeft: 8 }}>{emp.duty} Duty</span>
+              <span className={`badge badge-${emp.duty.toLowerCase()}`}>{emp.duty} duty</span>
             </div>
           </div>
-          <div className="alert alert-info" style={{ fontSize: 11 }}>
-            Click a day to toggle <strong>Present ↔ Absent</strong>. Weekends are auto-set.
-          </div>
+          <p className="pg-muted">Everyone starts as present. Select a day to switch it to absent.</p>
           <div className="day-grid">
             {dates.map(d => {
               const day = d.getDate();
@@ -1460,10 +1321,10 @@ export default function Generator({ onDone, isOnline }) {
                   onClick={() => status !== 'weekend' && status !== 'holiday' && toggleDay(empIdx, day)}
                 >
                   {day}
-                  <div style={{ fontSize: 9 }}>{DAY_NAMES[d.getDay()]}</div>
+                  <div style={{ fontSize: 11 }}>{DAY_NAMES[d.getDay()]}</div>
                   {status !== 'weekend' && (
-                    <div style={{ fontSize: 8 }}>
-                      {status === 'holiday' ? 'HOL' : (status === 'present' ? <Check size={10} strokeWidth={4} /> : <X size={10} strokeWidth={4} />)}
+                    <div style={{ fontSize: 11 }}>
+                      {status === 'holiday' ? 'Holiday' : (status === 'present' ? <Check size={10} strokeWidth={4} /> : <X size={10} strokeWidth={4} />)}
                     </div>
                   )}
                 </div>
@@ -1472,15 +1333,15 @@ export default function Generator({ onDone, isOnline }) {
           </div>
           <div className="btn-row">
             {empIdx > 0
-              ? <button className="btn btn-secondary" onClick={() => setEmpIdx(i => i - 1)}>← Prev</button>
-              : <button className="btn btn-secondary" onClick={() => setStep(3)}>← Back</button>
+              ? <button className="btn btn-secondary" onClick={() => setEmpIdx(i => i - 1)}>Previous employee</button>
+              : <button className="btn btn-secondary" onClick={() => setStep(3)}>Back</button>
             }
             {empIdx < employees.length - 1 && (
-              <button className="btn btn-primary" onClick={() => setEmpIdx(i => i + 1)}>Next Employee →</button>
+              <button className="btn btn-primary" onClick={() => setEmpIdx(i => i + 1)}>Next employee</button>
             )}
             {empIdx === employees.length - 1 && (
-              <button className="btn btn-success" onClick={finish} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {saving ? <><Loader2 size={16} className="login-spinner" /> Generating…</> : <><CheckCircle2 size={16} /> Finish & Generate DTRs</>}
+              <button className="btn btn-success" onClick={finish} disabled={saving}>
+                {saving ? <><Loader2 size={16} className="spin" /> Saving…</> : <><CheckCircle2 size={16} /> Finish and save DTRs</>}
               </button>
             )}
           </div>
@@ -1490,10 +1351,8 @@ export default function Generator({ onDone, isOnline }) {
       {showHolidayModal && (
         <div className="modal-overlay">
           <div className="modal-content card" style={{ maxWidth: 700, margin: '0 auto' }}>
-            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><CalendarDays size={20} /> Set Global Holidays</h3>
-            <div className="alert alert-info" style={{ fontSize: 11 }}>
-              Click a day to mark it as a Holiday/Non-working day. This applies to all employees.
-            </div>
+            <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}><CalendarDays size={20} /> Set holidays</h3>
+            <p className="pg-muted">Select each day without duty. It applies to every employee in this DTR.</p>
             <div className="day-grid">
               {getDatesInCutoff(config.year, config.month, config.cutoff).map(d => {
                 const day = d.getDate();
@@ -1514,8 +1373,8 @@ export default function Generator({ onDone, isOnline }) {
                     }}
                   >
                     {day}
-                    <div style={{ fontSize: 9 }}>{DAY_NAMES[d.getDay()]}</div>
-                    {!isWknd && <div style={{ fontSize: 8 }}>{isHol ? 'HOL' : <Check size={10} strokeWidth={4} />}</div>}
+                    <div style={{ fontSize: 11 }}>{DAY_NAMES[d.getDay()]}</div>
+                    {!isWknd && <div style={{ fontSize: 11 }}>{isHol ? 'Holiday' : <Check size={10} strokeWidth={4} />}</div>}
                   </div>
                 );
               })}
@@ -1533,25 +1392,19 @@ export default function Generator({ onDone, isOnline }) {
           <div className="modal-content card" style={{ maxWidth: 700, margin: '0 auto' }}>
             <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
               {bonusModalScope === 'global' ? <Globe size={20} /> : <Edit size={20} />}
-              {bonusModalScope === 'global' ? 'Global Edit Duty' : 'Edit Duty'}
+              {bonusModalScope === 'global' ? 'Edit days for everyone' : 'Edit days'}
             </h3>
 
-            <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, padding: '8px 12px', background: dutyMode === 'bonus' ? '#f0fdf4' : '#f8fafc', border: `1px solid ${dutyMode === 'bonus' ? '#22c55e' : '#e2e8f0'}`, borderRadius: 6 }}>
-                <input type="radio" name="dutyMode" value="bonus" checked={dutyMode === 'bonus'} onChange={() => setDutyMode('bonus')} />
-                <strong>Add / Make Present</strong>
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 13, padding: '8px 12px', background: dutyMode === 'absent' ? '#fef2f2' : '#f8fafc', border: `1px solid ${dutyMode === 'absent' ? '#ef4444' : '#e2e8f0'}`, borderRadius: 6 }}>
-                <input type="radio" name="dutyMode" value="absent" checked={dutyMode === 'absent'} onChange={() => setDutyMode('absent')} />
-                <strong><Trash2 size={14} style={{ display: 'inline', verticalAlign: 'text-bottom' }} /> Delete / Make Absent</strong>
-              </label>
+            <div className="pg-chips" style={{ marginBottom: 14 }}>
+              <button type="button" className="pg-chip" aria-pressed={dutyMode === 'bonus'} onClick={() => setDutyMode('bonus')}><Check size={15} /> Add a present day</button>
+              <button type="button" className="pg-chip" aria-pressed={dutyMode === 'absent'} onClick={() => setDutyMode('absent')}><X size={15} /> Mark absent</button>
             </div>
 
-            <div className="alert alert-info" style={{ fontSize: 11 }}>
+            <p className="pg-muted">
               {dutyMode === 'bonus'
-                ? `Click a day to mark it as a Bonus Day${bonusModalScope === 'global' ? ' for ALL employees' : ''}. If an employee has no time-in for this day, the system will fill it with a perfect generated time.`
-                : `Click a day to Force Delete it${bonusModalScope === 'global' ? ' for ALL employees' : ''}. This will mark the day as absent and wipe any existing scanned logs for that day.`}
-            </div>
+                ? `Select a day to count it as present${bonusModalScope === 'global' ? ' for everyone' : ''}. If there is no scan on that day, the times are filled in from the target hours.`
+                : `Select a day to mark it absent${bonusModalScope === 'global' ? ' for everyone' : ''}. Any scanned times on that day are left out of the DTR.`}
+            </p>
 
             <div className="day-grid">
               {(() => {
@@ -1682,8 +1535,8 @@ export default function Generator({ onDone, isOnline }) {
                       }}
                     >
                       {day}
-                      <div style={{ fontSize: 9 }}>{DAY_NAMES[d.getDay()]}</div>
-                      {!isWknd && !isHol && <div style={{ fontSize: 8 }}>{isAbsent ? <X size={10} strokeWidth={4} color="#ef4444" /> : (isBonus ? 'BONUS' : <Check size={10} strokeWidth={4} />)}</div>}
+                      <div style={{ fontSize: 11 }}>{DAY_NAMES[d.getDay()]}</div>
+                      {!isWknd && !isHol && <div style={{ fontSize: 11 }}>{isAbsent ? <X size={10} strokeWidth={4} color="#ef4444" /> : (isBonus ? 'Added' : <Check size={10} strokeWidth={4} />)}</div>}
                     </div>
                   );
                 });
@@ -1699,10 +1552,10 @@ export default function Generator({ onDone, isOnline }) {
       {/* ── Finish Confirmation Modal ── */}
       <ConfirmModal
         isOpen={showConfirmFinishModal}
-        title="Confirm DTR Generation"
+        title="Save these DTRs?"
         showCloseIcon={true}
         onCancel={() => setShowConfirmFinishModal(false)}
-        message="Are you sure you want to finish and save these DTRs?"
+        message="The endpoint marks today as the day this DTR was made. Absences between today and the end of the cutoff are then deducted from the next DTR."
         customActions={
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
             <button
@@ -1711,17 +1564,17 @@ export default function Generator({ onDone, isOnline }) {
                 doFinishLiveSaved(null); // Passing null will skip setting the endpoint date
               }}
               style={{ width: '100%', padding: '12px 16px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', color: '#475569', cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
-              Save but don't update endpoint
+              Save only
             </button>
             <button
               onClick={() => {
                 setShowConfirmFinishModal(false);
                 // Always today — this is unconditional, ignores any prior manual pick.
-                const dateToSave = new Date().toISOString().slice(0, 10);
+                const dateToSave = todayLocal();
                 doFinishLiveSaved(dateToSave, [...globalHolidays]);
               }}
-              style={{ width: '100%', padding: '12px 16px', borderRadius: 8, border: 'none', background: '#1e293b', color: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
-              Save and Update endpoints
+              style={{ width: '100%', padding: '12px 16px', borderRadius: 8, border: 'none', background: 'var(--navy)', color: '#fff', cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
+              Save and set today as the endpoint
             </button>
           </div>
         }
@@ -1773,7 +1626,7 @@ export default function Generator({ onDone, isOnline }) {
                 });
               }}
               disabled={savingEndpoint}
-              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 16px', borderRadius: 6, border: 'none', background: '#1e293b', color: '#fff', cursor: 'pointer', fontWeight: 600, opacity: savingEndpoint ? 0.5 : 1 }}>
+              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 16px', borderRadius: 6, border: 'none', background: 'var(--navy)', color: '#fff', cursor: 'pointer', fontWeight: 600, opacity: savingEndpoint ? 0.5 : 1 }}>
               {savingEndpoint ? <><Loader2 size={16} className="spin" /> Saving...</> : 'Save Date'}
             </button>
           </div>
@@ -1786,7 +1639,7 @@ export default function Generator({ onDone, isOnline }) {
           <input
             type="date"
             value={endpointDate}
-            max={new Date().toISOString().slice(0, 10)}
+            max={todayLocal()}
             onChange={e => setEndpointDate(e.target.value)}
             style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #d1d5db', fontSize: 14, boxSizing: 'border-box' }}
           />
@@ -1842,10 +1695,8 @@ export default function Generator({ onDone, isOnline }) {
         return (
           <div className="modal-overlay">
             <div className="modal-content card" style={{ maxWidth: 520 }}>
-              <h3 style={{ marginTop: 0, fontSize: 16 }}>⚠ Override Deduction Days</h3>
-              <div className="alert alert-info" style={{ fontSize: 11, marginBottom: 12 }}>
-                Select exactly <strong>{needed}</strong> day{needed !== 1 ? 's' : ''} to mark as absent (carryover deduction). Currently selected: <strong>{currentDeductDays.size}</strong>.
-              </div>
+              <h3>Change deducted days</h3>
+              <p className="pg-muted">Select {needed} day{needed !== 1 ? 's' : ''} to mark absent. {currentDeductDays.size} selected.</p>
               <div className="day-grid">
                 {workdays.map(row => {
                   const isSelected = currentDeductDays.has(row.day);
@@ -1858,8 +1709,8 @@ export default function Generator({ onDone, isOnline }) {
                         setTempDeductDays(next);
                       }}>
                       {row.day}
-                      <div style={{ fontSize: 9 }}>{DAY_NAMES[new Date(config.year, config.month - 1, row.day).getDay()]}</div>
-                      <div style={{ fontSize: 8 }}>{isSelected ? '↩' : (row.status === 'present' ? <Check size={10} strokeWidth={4} /> : <X size={10} strokeWidth={4} />)}</div>
+                      <div style={{ fontSize: 11 }}>{DAY_NAMES[new Date(config.year, config.month - 1, row.day).getDay()]}</div>
+                      <div style={{ fontSize: 11 }}>{isSelected ? 'Deduct' : (row.status === 'present' ? <Check size={10} strokeWidth={4} /> : <X size={10} strokeWidth={4} />)}</div>
                     </div>
                   );
                 })}
@@ -1889,7 +1740,7 @@ export default function Generator({ onDone, isOnline }) {
                   setShowDeductionPickerEmp(null);
                   setTempDeductDays(null);
                 }}>
-                  Done ({currentDeductDays.size}/{needed} selected)
+                  Save days
                 </button>
               </div>
             </div>
@@ -1907,7 +1758,7 @@ export default function Generator({ onDone, isOnline }) {
         customActions={
           <button
             onClick={() => setAlertModal(prev => ({ ...prev, open: false }))}
-            style={{ padding: '8px 16px', borderRadius: 6, border: 'none', background: '#1e293b', color: '#fff', cursor: 'pointer', fontWeight: 600 }}>
+            style={{ padding: '8px 16px', borderRadius: 6, border: 'none', background: 'var(--navy)', color: '#fff', cursor: 'pointer', fontWeight: 600 }}>
             OK
           </button>
         }
@@ -1921,7 +1772,7 @@ export default function Generator({ onDone, isOnline }) {
         showCloseIcon={true}
         onCancel={() => setConfirmActionModal(prev => ({ ...prev, open: false }))}
         onConfirm={confirmActionModal.onConfirm}
-        confirmLabel="Yes, I am sure"
+        confirmLabel="Save"
         cancelLabel="Cancel"
       />
     </div>

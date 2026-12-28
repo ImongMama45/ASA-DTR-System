@@ -1,9 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { Camera, Key, Activity, Users, Save, Check, Eye, EyeOff } from 'lucide-react';
+import { Camera, KeyRound, Pencil } from 'lucide-react';
 import Toast from '../components/Toast';
 import ConfirmModal from '../components/ConfirmModal';
-import { formatUserId } from '../utils/dateUtils';
+import { PasswordInput } from '../components/AccountDialogs';
+import { Avatar, Dialog, Tabs } from '../components/PageKit';
+import { SkelLines, SkelPeople, SkelTable } from '../components/Skeleton';
+import { fetchEmployeeAttendance } from '../hooks/useSync';
+import { formatUserId, MONTH_NAMES } from '../utils/dateUtils';
+import './Pages.css';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 
@@ -26,12 +31,16 @@ async function apiFetch(endpoint, options = {}) {
   }
   return res.json().catch(() => null);
 }
+
+const clock = v => { // "08:00" -> "8:00 AM"
+  const [h, m] = String(v || '').split(':').map(Number);
+  return Number.isNaN(h) || m == null ? '' : `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+const SCAN_LABEL = { AM_ARRIVAL: 'AM in', AM_DEPARTURE: 'AM out', PM_ARRIVAL: 'PM in', PM_DEPARTURE: 'PM out' };
+
 export default function UserSettings() {
-  const { user, fetchMe } = useAuth();
-  // activeTab now ONLY controls the inline password form ('profile' | 'security').
-  // It used to also drive the Activity Logs section and the colleagues fetch,
-  // which caused the logs to silently never load — see logsTab below.
-  const [activeTab, setActiveTab] = useState('profile');
+  const { user, fetchMe, settings } = useAuth();
+  const [pwdOpen, setPwdOpen] = useState(false);
   const [toast, setToast] = useState({ isOpen: false, type: 'success', message: '' });
 
   const showToast = (type, message) => setToast({ isOpen: true, type, message });
@@ -49,9 +58,7 @@ export default function UserSettings() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [pwdStatus, setPwdStatus] = useState({ type: '', msg: '' });
   const [savingPwd, setSavingPwd] = useState(false);
-  const [showOldPwd, setShowOldPwd] = useState(false);
-  const [showNewPwd, setShowNewPwd] = useState(false);
-  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+  const [showPwd, setShowPwd] = useState(false);
 
   // Profile Edit state
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -65,17 +72,14 @@ export default function UserSettings() {
   // Confirmation modal state
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, type: '', title: '', message: '' });
 
-  // Activity Logs section — its own state, independent of the password-form tab.
   const [logsTab, setLogsTab] = useState('activity'); // 'activity' | 'attendance'
   const [logs, setLogs] = useState([]);
-  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(true);
 
   // Colleagues state
   const [colleagues, setColleagues] = useState([]);
-  const [loadingColleagues, setLoadingColleagues] = useState(false);
+  const [loadingColleagues, setLoadingColleagues] = useState(true);
 
-  // Load both, unconditionally, the same way Dashboard.jsx loads its stats —
-  // straight in a mount-time useEffect, no tab or click required.
   useEffect(() => {
     fetchLogs();
     fetchColleagues();
@@ -85,7 +89,6 @@ export default function UserSettings() {
     setLoadingLogs(true);
     try {
       const data = await apiFetch('/settings/activity-logs/');
-      console.log('[UserSettings] /settings/activity-logs/ response:', data);
       // Handles both a plain array and a DRF paginated {results: [...]} shape
       setLogs(Array.isArray(data) ? data : (data?.results || []));
     } catch (e) {
@@ -107,10 +110,26 @@ export default function UserSettings() {
     setLoadingColleagues(false);
   };
 
+  // My own scans, one month at a time
+  const now = new Date();
+  const [month, setMonth] = useState({ month: now.getMonth() + 1, year: now.getFullYear() });
+  const [scans, setScans] = useState(null); // null = loading, 'error', or the records
+  useEffect(() => {
+    if (logsTab !== 'attendance' || !user?.employee_id) return;
+    let live = true;
+    setScans(null);
+    fetchEmployeeAttendance(user.employee_id, month)
+      .then(list => { if (live) setScans([...list].reverse()); })
+      .catch(() => { if (live) setScans('error'); });
+    return () => { live = false; };
+  }, [logsTab, month, user?.employee_id]);
+  const monthOptions = Array.from({ length: 6 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - i, 1));
+
   const handlePicChange = (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
+    if (!file.type.startsWith('image/')) { showToast('error', 'Choose an image file.'); return; }
     const reader = new FileReader();
     reader.onload = async (event) => {
       const base64Str = event.target.result;
@@ -119,8 +138,8 @@ export default function UserSettings() {
       setConfirmModal({
         isOpen: true,
         type: 'photo',
-        title: 'Confirm Photo Upload',
-        message: 'Are you sure you want to upload this image as your new profile picture?'
+        title: 'Use this photo?',
+        message: 'It replaces your current profile photo.'
       });
       // Clear file input so the same file can be selected again if canceled
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -138,7 +157,8 @@ export default function UserSettings() {
       });
       setProfilePic(pendingPic);
       setPendingPic(null);
-      showToast('success', 'Successfully uploaded profile picture');
+      await fetchMe(); // the sidebar photo comes from here
+      showToast('success', 'Profile photo updated.');
       fetchLogs(); // refresh logs silently
     } catch (err) {
       showToast('error', err.message || 'Failed to save profile picture.');
@@ -164,16 +184,10 @@ export default function UserSettings() {
       return;
     }
 
-    setConfirmModal({
-      isOpen: true,
-      type: 'password',
-      title: 'Confirm Password Update',
-      message: 'Are you sure you want to change your password?'
-    });
+    executePasswordSubmit();
   };
 
   const executePasswordSubmit = async () => {
-    setConfirmModal({ ...confirmModal, isOpen: false });
     setSavingPwd(true);
     try {
       await apiFetch('/auth/change-password/', {
@@ -183,41 +197,17 @@ export default function UserSettings() {
           new_password: newPassword
         })
       });
-      showToast('success', 'Successfully changed password');
+      showToast('success', 'Password changed.');
       setOldPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setActiveTab('profile'); // Return to profile after success
+      setPwdOpen(false);
       fetchLogs();
     } catch (err) {
-      showToast('error', err.message || 'Failed to change password.');
+      setPwdStatus({ type: 'error', msg: err.message || 'The password could not be changed.' });
     }
     setSavingPwd(false);
   };
-
-  const inputStyle = {
-    width: '100%',
-    padding: '10px 12px',
-    borderRadius: 6,
-    border: '1px solid #cbd5e1',
-    fontSize: 13,
-    outline: 'none',
-    boxSizing: 'border-box',
-    color: '#1e293b',
-    backgroundColor: '#fff',
-    transition: 'border-color 0.2s'
-  };
-
-  const alertStyle = (type) => ({
-    marginBottom: 16,
-    padding: '12px 16px',
-    borderRadius: 6,
-    fontSize: 13,
-    fontWeight: 500,
-    backgroundColor: type === 'success' ? '#dcfce7' : '#fee2e2',
-    color: type === 'success' ? '#166534' : '#991b1b',
-    border: `1px solid ${type === 'success' ? '#bbf7d0' : '#fecaca'}`
-  });
 
   // Try to use explicit first/last name if set, otherwise fallback to parsing employee_name or username
   let initialLastName = user?.last_name || '';
@@ -246,20 +236,14 @@ export default function UserSettings() {
     setProfileStatus({ type: '', msg: '' });
 
     if (!editFirstName.trim() || !editLastName.trim() || !editUsername.trim()) {
-      setProfileStatus({ type: 'error', msg: 'First Name, Last Name, and Username are required fields.' });
+      setProfileStatus({ type: 'error', msg: 'First name, last name and username are required.' });
       return;
     }
 
-    setConfirmModal({
-      isOpen: true,
-      type: 'profile',
-      title: 'Confirm Profile Update',
-      message: 'Are you sure you want to save these changes to your profile?'
-    });
+    executeProfileSubmit();
   };
 
   const executeProfileSubmit = async () => {
-    setConfirmModal({ ...confirmModal, isOpen: false });
     setSavingProfile(true);
     try {
       await apiFetch('/settings/update-profile-info/', {
@@ -273,297 +257,199 @@ export default function UserSettings() {
       });
       await fetchMe(); // Silently update context and ui
       fetchLogs();     // Silently fetch new logs
-      showToast('success', 'Successfully updated profile info');
+      showToast('success', 'Profile saved.');
       setIsEditingProfile(false);
     } catch (err) {
-      showToast('error', err.message || 'Failed to update profile.');
+      setProfileStatus({ type: 'error', msg: err.message || 'The profile could not be saved.' });
     }
     setSavingProfile(false);
   };
 
-  const dutyText = user?.duty === 'AM' ? 'AM : 8:00 - 12:00' : user?.duty === 'PM' ? 'PM : 1:00 - 5:00' : 'Not Set';
-  const startDateStr = user?.start_date ? new Date(user.start_date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : 'Not Set';
+  const lateAfter = clock(user?.duty === 'PM' ? settings?.late_threshold_pm : settings?.late_threshold_am);
+  const dutyText = !user?.duty ? 'Not set' : `${user.duty}${lateAfter ? `, late after ${lateAfter}` : ''}`;
+  const startDateStr = user?.start_date
+    ? new Date(`${user.start_date}T00:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : 'Not set';
+  const fullName = [firstName, lastName].filter(Boolean).join(' ') || user?.username;
+  // Same ID as on the Employees page when this login belongs to an employee.
+  const idText = user?.employee_id
+    ? formatUserId(user.employee_id, user.duty, user.start_date, user.date_joined)
+    : formatUserId(user?.id, user?.duty, user?.date_joined);
+  const closePwd = () => { setPwdOpen(false); setPwdStatus({ type: '', msg: '' }); setOldPassword(''); setNewPassword(''); setConfirmPassword(''); };
+
+  // Scans grouped by day, newest day first
+  const days = [];
+  if (Array.isArray(scans)) {
+    scans.forEach(r => {
+      const d = new Date(r.timestamp);
+      const key = d.toDateString();
+      let day = days.find(x => x.key === key);
+      if (!day) { day = { key, date: d, scans: {} }; days.push(day); }
+      day.scans[r.scan_type] = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    });
+  }
 
   return (
-    <div className="settings-container">
-
-      {/* Toast Notification */}
+    <div className="pg">
       {toast.isOpen && <Toast type={toast.type} message={toast.message} onClose={() => setToast({ ...toast, isOpen: false })} />}
 
-      {/* Confirmation Modal */}
       <ConfirmModal
         isOpen={confirmModal.isOpen}
         title={confirmModal.title}
         message={confirmModal.message}
-        onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
-        onConfirm={confirmModal.type === 'profile' ? executeProfileSubmit : confirmModal.type === 'photo' ? executePhotoSubmit : executePasswordSubmit}
-      />
+        confirmLabel="Use photo"
+        onCancel={() => { setConfirmModal({ ...confirmModal, isOpen: false }); setPendingPic(null); }}
+        onConfirm={executePhotoSubmit}
+      >
+        {pendingPic && <img src={pendingPic} alt="New profile" style={{ display: 'block', width: 160, height: 160, borderRadius: '50%', objectFit: 'cover', margin: '0 auto' }} />}
+      </ConfirmModal>
 
-      {/* Photo Viewer Modal */}
-      {isPhotoViewerOpen && (
-        <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-          backgroundColor: 'rgba(0,0,0,0.85)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100,
-          flexDirection: 'column', gap: 32
-        }}>
-          <button onClick={() => setIsPhotoViewerOpen(false)} style={{ position: 'absolute', top: 32, right: 32, background: 'none', border: 'none', color: '#fff', cursor: 'pointer', padding: 12 }}>
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+      <header className="pg-hero">
+        <div className="us-head">
+          <button type="button" className="us-photo" onClick={() => setIsPhotoViewerOpen(true)} aria-label="View or change your photo">
+            <Avatar name={user?.employee_name || fullName} src={profilePic} />
+            <span className="us-photo-cam"><Camera size={14} /></span>
           </button>
-
-          <div style={{ width: 320, height: 320, borderRadius: '50%', overflow: 'hidden', background: '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)' }}>
-            {profilePic ? (
-              <img src={profilePic} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-            ) : (
-              <Camera size={80} color="#64748b" />
-            )}
+          <div className="pg-hero-text">
+            <h1>{fullName}</h1>
+            <p>{[user?.role, user?.office].filter(Boolean).join(', ')}{savingPic ? ' (saving photo…)' : ''}</p>
           </div>
-
-          <button
-            onClick={() => {
-              setIsPhotoViewerOpen(false);
-              fileInputRef.current.click();
-            }}
-            style={{
-              background: '#fff', color: '#0f172a', border: 'none', padding: '14px 32px',
-              borderRadius: 30, fontSize: 16, fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 10,
-              boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)'
-            }}>
-            <Camera size={20} /> Update Photo
-          </button>
         </div>
+        <input type="file" accept="image/*" style={{ display: 'none' }} ref={fileInputRef} onChange={handlePicChange} />
+        <div className="pg-hero-actions">
+          <button type="button" className="btn" onClick={() => setPwdOpen(true)}><KeyRound size={16} /> Change password</button>
+          <button type="button" className="btn btn-accent" onClick={() => { setProfileStatus({ type: '', msg: '' }); setIsEditingProfile(true); }}><Pencil size={15} /> Edit profile</button>
+        </div>
+      </header>
+
+      <div className="us-grid">
+        <div className="us-stack">
+          <section className="card">
+            <h2 className="card-title">Your details</h2>
+            <dl className="us-fields">
+              {[
+                ['Username', user?.username], ['Email', user?.email || 'Not set'], ['ID', idText],
+                ['Office', user?.office || 'Not assigned'], ['Duty', dutyText], ['Started', startDateStr],
+              ].map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+            </dl>
+          </section>
+
+          <section className="card">
+            <Tabs label="Your history" value={logsTab} onChange={setLogsTab} tabs={[
+              { id: 'activity', label: 'Activity' },
+              ...(user?.employee_id ? [{ id: 'attendance', label: 'Attendance' }] : []),
+            ]} />
+            <div style={{ paddingTop: 14 }}>
+              {logsTab === 'activity' ? (
+                loadingLogs ? <SkelLines rows={5} label="Loading your activity" />
+                  : logs.length === 0 ? <p className="pg-muted">Changes you make to your account show up here.</p>
+                    : (
+                      <ul className="us-list us-scroll">
+                        {logs.map(log => (
+                          <li key={log.id}>
+                            <span><strong>{log.action}</strong>{log.description && <span className="pg-sub" style={{ display: 'block' }}>{log.description}</span>}</span>
+                            <span className="pg-sub" style={{ whiteSpace: 'nowrap' }}>{new Date(log.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+              ) : (
+                <>
+                  <select className="form-select" aria-label="Month" style={{ width: 'auto', marginBottom: 12 }} value={`${month.year}-${month.month}`}
+                    onChange={e => { const [y, m] = e.target.value.split('-').map(Number); setMonth({ year: y, month: m }); }}>
+                    {monthOptions.map(d => <option key={d.toISOString()} value={`${d.getFullYear()}-${d.getMonth() + 1}`}>{MONTH_NAMES[d.getMonth()]} {d.getFullYear()}</option>)}
+                  </select>
+                  {scans === null ? <SkelTable rows={7} cols={5} pad="13px 12px" label="Loading your attendance" />
+                    : scans === 'error' ? <p className="pg-muted">Your attendance could not be loaded. Check your connection, then pick the month again.</p>
+                      : days.length === 0 ? <p className="pg-muted">No scans in {MONTH_NAMES[month.month - 1]} {month.year}.</p>
+                        : (
+                          <div className="pg-table-wrap us-scroll">
+                            <table className="pg-table">
+                              <thead><tr><th>Day</th>{Object.values(SCAN_LABEL).map(l => <th key={l}>{l}</th>)}</tr></thead>
+                              <tbody>
+                                {days.map(d => (
+                                  <tr key={d.key}>
+                                    <td><strong>{d.date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}</strong></td>
+                                    {Object.keys(SCAN_LABEL).map(k => <td key={k}>{d.scans[k] || <span className="pg-sub">–</span>}</td>)}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <section className="card">
+          <h2 className="card-title">In your office</h2>
+          {loadingColleagues ? <SkelPeople rows={4} size={32} badge label="Loading people in your office" />
+            : colleagues.length === 0 ? <p className="pg-muted">{user?.office ? 'No one else is assigned to your office.' : 'You are not assigned to an office yet.'}</p>
+              : (
+                <ul className="us-list">
+                  {colleagues.map(c => (
+                    <li key={c.id}>
+                      <span className="pg-person"><Avatar name={c.name} size={32} /><span>{c.name}</span></span>
+                      <span className={`badge badge-${(c.duty || 'AM').toLowerCase()}`}>{c.duty}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+        </section>
+      </div>
+
+      {isPhotoViewerOpen && (
+        <Dialog title="Profile photo" icon={<Camera size={18} />} width={360} onClose={() => setIsPhotoViewerOpen(false)}
+          footer={<button type="button" className="btn btn-primary" onClick={() => { setIsPhotoViewerOpen(false); fileInputRef.current.click(); }}>Choose a new photo</button>}>
+          <div style={{ display: 'flex', justifyContent: 'center', fontSize: 40 }}><Avatar name={user?.employee_name || fullName} src={profilePic} size={240} /></div>
+        </Dialog>
       )}
 
-
-      {/* Top Banner */}
-      <div className="settings-banner" style={{ marginBottom: 40 }}>
-        <div className="settings-banner-left">
-          {/* Avatar */}
-          <div style={{
-            width: 70, height: 70, borderRadius: '50%', background: '#fff',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
-            boxShadow: '0 2px 4px rgba(0,0,0,0.05)', flexShrink: 0, cursor: 'pointer'
-          }} onClick={() => setIsPhotoViewerOpen(true)}>
-            {profilePic ? (
-              <img src={profilePic} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-            ) : (
-              <Camera size={32} color="#94a3b8" />
-            )}
-            <input type="file" accept="image/*" style={{ display: 'none' }} ref={fileInputRef} onChange={handlePicChange} />
-          </div>
-          {/* User Info */}
-          <div>
-            <h2 style={{ fontSize: 20, fontWeight: 600, color: '#1e293b', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-              {firstName} {lastName}
-              {user?.local_id && <span style={{ fontSize: 13, background: '#cbd5e1', color: '#334155', padding: '2px 8px', borderRadius: 12 }}>{user.local_id}</span>}
-            </h2>
-            <div style={{ fontSize: 14, color: '#475569', marginTop: 4 }}>{user?.username}</div>
-            <div style={{ fontSize: 14, color: '#94a3b8', marginTop: 2, wordBreak: 'break-all' }}>{user?.email || 'No email provided'}</div>
-          </div>
-        </div>
-        <button
-          className="settings-edit-btn"
-          title="Edit Profile"
-          onClick={() => setIsEditingProfile(!isEditingProfile)}
-        >
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-          </svg>
-        </button>
-      </div>
-
-      {/* Main Grid Content */}
-      <div className="settings-grid" style={{ marginBottom: 60 }}>
-
-        {/* Left Column: Personal Information */}
-        <div>
-          {isEditingProfile ? (
-            <form onSubmit={handleProfileSubmit} noValidate>
-              {profileStatus.msg && (
-                <div style={alertStyle(profileStatus.type)}>
-                  {profileStatus.msg}
-                </div>
-              )}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24, marginBottom: 24 }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>First Name</label>
-                  <input type="text" style={inputStyle} value={editFirstName} onChange={e => setEditFirstName(e.target.value.toUpperCase())} required />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>Last Name</label>
-                  <input type="text" style={inputStyle} value={editLastName} onChange={e => setEditLastName(e.target.value.toUpperCase())} required />
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 24, marginBottom: 24 }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>Email</label>
-                  <input type="email" style={inputStyle} value={editEmail} onChange={e => setEditEmail(e.target.value)} />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>User ID</label>
-                  <div style={{ fontSize: 14, color: '#94a3b8', padding: '10px 0' }}>{formatUserId(user?.id, user?.duty, user?.date_joined)}</div>
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#334155', marginBottom: 6 }}>Username</label>
-                  <input type="text" style={inputStyle} value={editUsername} onChange={e => setEditUsername(e.target.value)} required />
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 12, marginBottom: 32 }}>
-                <button type="submit" className="btn btn-primary" disabled={savingProfile}>
-                  {savingProfile ? 'Saving...' : 'Save Profile'}
-                </button>
-                <button type="button" className="btn btn-outline" onClick={() => setIsEditingProfile(false)}>
-                  Cancel
-                </button>
-              </div>
-            </form>
-          ) : (
+      {isEditingProfile && (
+        <Dialog title="Edit profile" icon={<Pencil size={17} />} busy={savingProfile} onClose={() => setIsEditingProfile(false)}
+          footer={(
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24, marginBottom: 32 }}>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>First Name</div>
-                  <div style={{ fontSize: 13, color: '#64748b' }}>{firstName}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Last Name</div>
-                  <div style={{ fontSize: 13, color: '#64748b' }}>{lastName}</div>
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 24, marginBottom: 32 }}>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Email</div>
-                  <div style={{ fontSize: 13, color: '#64748b' }}>{user?.email || 'Not set'}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>User ID</div>
-                  <div style={{ fontSize: 13, color: '#64748b' }}>{formatUserId(user?.id, user?.duty, user?.date_joined)}</div>
-                </div>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Username</div>
-                  <div style={{ fontSize: 13, color: '#64748b' }}>{user?.username}</div>
-                </div>
-              </div>
+              <button type="button" className="btn btn-secondary" onClick={() => setIsEditingProfile(false)} disabled={savingProfile}>Cancel</button>
+              <button type="submit" form="us-profile" className="btn btn-primary" disabled={savingProfile}>{savingProfile ? 'Saving…' : 'Save profile'}</button>
             </>
-          )}
-
-          <div className="settings-stats-grid">
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Office</div>
-              <div style={{ fontSize: 13, color: '#64748b' }}>{user?.office || 'Not Assigned'}</div>
+          )}>
+          <form id="us-profile" onSubmit={handleProfileSubmit} noValidate>
+            {profileStatus.msg && <div className="alert alert-danger" role="alert">{profileStatus.msg}</div>}
+            <div className="form-grid">
+              <label className="form-group"><span className="form-label">First name</span>
+                <input className="form-input" value={editFirstName} onChange={e => setEditFirstName(e.target.value.toUpperCase())} /></label>
+              <label className="form-group"><span className="form-label">Last name</span>
+                <input className="form-input" value={editLastName} onChange={e => setEditLastName(e.target.value.toUpperCase())} /></label>
             </div>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Scheduled Duty</div>
-              <div style={{ fontSize: 13, color: '#64748b' }}>{dutyText}</div>
-            </div>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 4 }}>Date Started</div>
-              <div style={{ fontSize: 13, color: '#64748b' }}>{startDateStr}</div>
-            </div>
-          </div>
-        </div>
+            <label className="form-group"><span className="form-label">Email</span>
+              <input type="email" className="form-input" value={editEmail} onChange={e => setEditEmail(e.target.value)} /></label>
+            <label className="form-group"><span className="form-label">Username</span>
+              <input className="form-input" autoComplete="username" value={editUsername} onChange={e => setEditUsername(e.target.value)} />
+              <span className="pg-hint">You sign in with this.</span></label>
+          </form>
+        </Dialog>
+      )}
 
-        {/* Right Column: Office Colleagues & Password */}
-        <div>
-          <div style={{ marginBottom: 40 }}>
-            <h3 style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 16 }}>Office Colleagues</h3>
-            <div style={{ background: '#f8fafc', borderRadius: 8, padding: 24, textAlign: 'center', color: '#64748b', fontSize: 13 }}>
-              {loadingColleagues ? 'Loading...' : colleagues?.length === 0 ? 'No other colleagues found in your office.' : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, textAlign: 'left' }}>
-                  {colleagues?.map(c => (
-                    <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ fontWeight: 600, color: '#334155' }}>{c.name}</span>
-                      <span style={{ color: '#94a3b8' }}>{c.duty} Duty</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <h3 style={{ fontSize: 14, fontWeight: 700, color: '#334155', marginBottom: 16 }}>Change Password</h3>
-            <button
-              style={{
-                width: '100%', background: 'var(--navy)', color: '#fff', border: 'none',
-                borderRadius: 6, padding: '10px 16px', fontSize: 13, fontWeight: 600,
-                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, cursor: 'pointer'
-              }}
-              onClick={() => setActiveTab('security')}
-            >
-              <Key size={16} /> Update Password
-            </button>
-
-            {/* Inline Password Form (conditionally shown if they click Update Password) */}
-            {activeTab === 'security' && (
-              <form onSubmit={handlePasswordSubmit} style={{ marginTop: 16, background: '#f8fafc', padding: 16, borderRadius: 8 }} noValidate>
-                {pwdStatus.msg && (
-                  <div style={alertStyle(pwdStatus.type)}>
-                    {pwdStatus.msg}
-                  </div>
-                )}
-
-                <div style={{ position: 'relative', marginBottom: 12 }}>
-                  <input type={showOldPwd ? "text" : "password"} placeholder="Current Password" required value={oldPassword} onChange={e => setOldPassword(e.target.value)} style={{ ...inputStyle, paddingRight: 40 }} />
-                  <button type="button" onClick={() => setShowOldPwd(!showOldPwd)} style={{ position: 'absolute', right: 12, top: 10, background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}>
-                    {showOldPwd ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-                <div style={{ position: 'relative', marginBottom: 12 }}>
-                  <input type={showNewPwd ? "text" : "password"} placeholder="New Password" required minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} style={{ ...inputStyle, paddingRight: 40 }} />
-                  <button type="button" onClick={() => setShowNewPwd(!showNewPwd)} style={{ position: 'absolute', right: 12, top: 10, background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}>
-                    {showNewPwd ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-                <div style={{ position: 'relative', marginBottom: 12 }}>
-                  <input type={showConfirmPwd ? "text" : "password"} placeholder="Confirm New Password" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} style={{ ...inputStyle, paddingRight: 40 }} />
-                  <button type="button" onClick={() => setShowConfirmPwd(!showConfirmPwd)} style={{ position: 'absolute', right: 12, top: 10, background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}>
-                    {showConfirmPwd ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingPwd} style={{ background: 'var(--navy)', color: '#fff', border: 'none', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontWeight: 600 }}>Save</button>
-                  <button type="button" className="btn btn-outline btn-sm" onClick={() => { setActiveTab('profile'); setPwdStatus({ type: '', msg: '' }); }} style={{ background: 'transparent', color: '#64748b', border: '1px solid #cbd5e1', padding: '6px 12px', borderRadius: 4, cursor: 'pointer', fontWeight: 600 }}>Cancel</button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-
-      </div>
-
-      {/* Activity Logs Section */}
-      <div>
-        <h3 style={{ fontSize: 16, fontWeight: 700, color: '#1e293b', marginBottom: 16 }}>Activity Logs</h3>
-        <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
-          <button style={{
-            background: logsTab === 'activity' ? '#e2e8f0' : 'transparent', color: logsTab === 'activity' ? '#475569' : '#94a3b8',
-            border: 'none', padding: '6px 16px', borderRadius: 16, fontSize: 13, fontWeight: 600, cursor: 'pointer'
-          }} onClick={() => setLogsTab('activity')}>Activity</button>
-
-          <button style={{
-            background: logsTab === 'attendance' ? '#e2e8f0' : 'transparent', color: logsTab === 'attendance' ? '#475569' : '#94a3b8',
-            border: 'none', padding: '6px 16px', borderRadius: 16, fontSize: 13, fontWeight: 600, cursor: 'pointer'
-          }} onClick={() => setLogsTab('attendance')}>Attendance</button>
-        </div>
-
-        <div style={{ background: '#f8fafc', borderRadius: 8, padding: 32, textAlign: 'center', color: '#64748b', fontSize: 13 }}>
-          {logsTab === 'attendance' ? (
-            "No attendance recorded yet."
-          ) : (
-            loadingLogs ? 'Loading...' : logs?.length === 0 ? 'No activity recorded yet.' : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, textAlign: 'left' }}>
-                {logs?.map(log => (
-                  <div key={log.id} style={{ padding: '8px 0', borderBottom: '1px solid #e2e8f0' }}>
-                    <div style={{ fontWeight: 600, color: '#334155' }}>{log.action}</div>
-                    <div style={{ color: '#94a3b8', fontSize: 12 }}>{new Date(log.created_at).toLocaleString()}</div>
-                  </div>
-                ))}
-              </div>
-            )
-          )}
-        </div>
-      </div>
+      {pwdOpen && (
+        <Dialog title="Change password" icon={<KeyRound size={18} />} busy={savingPwd} onClose={closePwd}
+          footer={(
+            <>
+              <button type="button" className="btn btn-secondary" onClick={closePwd} disabled={savingPwd}>Cancel</button>
+              <button type="submit" form="us-password" className="btn btn-primary" disabled={savingPwd}>{savingPwd ? 'Saving…' : 'Change password'}</button>
+            </>
+          )}>
+          <form id="us-password" onSubmit={handlePasswordSubmit} noValidate>
+            {pwdStatus.msg && <div className="alert alert-danger" role="alert">{pwdStatus.msg}</div>}
+            <label className="form-group"><span className="form-label">Current password</span>
+              <PasswordInput autoComplete="current-password" value={oldPassword} onChange={setOldPassword} show={showPwd} onToggle={() => setShowPwd(v => !v)} /></label>
+            <label className="form-group"><span className="form-label">New password (at least 8 characters)</span>
+              <PasswordInput value={newPassword} onChange={setNewPassword} show={showPwd} onToggle={() => setShowPwd(v => !v)} /></label>
+            <label className="form-group"><span className="form-label">Type the new password again</span>
+              <PasswordInput value={confirmPassword} onChange={setConfirmPassword} show={showPwd} onToggle={() => setShowPwd(v => !v)} /></label>
+          </form>
+        </Dialog>
+      )}
     </div>
   );
 }

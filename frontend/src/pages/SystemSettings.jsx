@@ -1,57 +1,78 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Building2, ChevronRight, Clock, HardDrive, Loader2, Palette, Plus, Save, Shield, Sliders, Trash2, Upload } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { Shield, Building2, Palette, Clock, Sliders, HardDrive, Plus, Trash2, Lock, Unlock, Check, X, Upload, ChevronRight, ChevronDown, Save, AlertTriangle, Loader2, Link } from 'lucide-react';
+import ConfirmModal from '../components/ConfirmModal';
+import { Dialog, PageHero } from '../components/PageKit';
+import { Loading, Skel } from '../components/Skeleton';
+import Toast from '../components/Toast';
+import './Pages.css';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 
 const ALL_CAPABILITIES = [
-  { key: 'can_manage_employees', label: 'Manage Employees (add, edit, archive, QR cards)' },
-  { key: 'can_create_dtr', label: 'Create & Export DTRs' },
-  { key: 'can_scan_attendance', label: 'Scan QR Attendance' },
-  { key: 'can_view_users', label: 'View & Manage Users' },
-  { key: 'can_manage_storage', label: 'Data & Storage Management' },
-  { key: 'can_manage_funds', label: 'Manage Funds (edit payments, deposits, withdrawals)' },
-  { key: 'can_access_system_settings', label: 'Access System Settings (System Admin)' },
+  { key: 'can_manage_employees', label: 'Manage employees', hint: 'Add, edit, archive, QR cards' },
+  { key: 'can_view_users', label: 'Manage logins', hint: 'Accounts, passwords, roles' },
+  { key: 'can_create_dtr', label: 'Create DTRs', hint: 'Generate, review and export' },
+  { key: 'can_scan_attendance', label: 'Scan QR', hint: 'Record attendance' },
+  { key: 'can_manage_funds', label: 'Manage funds', hint: 'Payments, deposits, withdrawals' },
+  { key: 'can_manage_storage', label: 'Manage storage', hint: 'Photos and uploads' },
+  { key: 'can_access_system_settings', label: 'System admin', hint: 'This page, and full control of accounts' },
 ];
 
-function TabBtn({ id, active, icon, label, onClick }) {
-  return (
-    <button onClick={() => onClick(id)} className={`sysset-tab ${active ? 'active' : ''}`}>
-      {icon}<span>{label}</span>
-    </button>
-  );
-}
+const Problem = ({ text }) => text ? <div className="alert alert-danger" role="alert">{text}</div> : null;
 
 function SaveBar({ saving, onSave, dirty }) {
   if (!dirty && !saving) return null;
   return (
-    <div style={{
-      position: 'sticky', bottom: 0, background: 'var(--white)',
-      borderTop: '1px solid var(--gray-border)',
-      padding: '12px 24px', display: 'flex', justifyContent: 'flex-end', gap: 12,
-      zIndex: 10,
-    }}>
-      <button className="btn btn-primary" onClick={onSave} disabled={saving}
-        style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
-        {saving ? 'Saving…' : 'Save Changes'}
+    <div className="ss-save">
+      <span>Unsaved changes</span>
+      <button type="button" className="btn btn-primary" onClick={onSave} disabled={saving}>
+        {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}{saving ? 'Saving…' : 'Save changes'}
       </button>
     </div>
   );
 }
 
-// ── Branding Tab ──────────────────────────────────────────────────────────────
-function BrandingTab({ settings, onRefresh, onSave }) {
+/** Save state shared by every tab; reports unsaved edits to the page. */
+function useSave(onSave, onDirty) {
+  const [dirty, setDirtyState] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const setDirty = useCallback(v => { setDirtyState(v); onDirty(v); }, [onDirty]);
+  async function save(patch) {
+    setSaving(true); setError('');
+    try { await onSave(patch); setDirty(false); } catch (e) { setError(e.message); } finally { setSaving(false); }
+  }
+  return { dirty, setDirty, saving, error, setError, save };
+}
+
+// ── Branding ──────────────────────────────────────────────────────────────────
+function LogoSlot({ label, url, busy, onUpload, onRemove }) {
+  const ref = useRef(null);
+  return (
+    <div>
+      <strong>{label}</strong>
+      <div className="ss-logo">{url ? <img src={url} alt={label} /> : 'No logo yet'}</div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" className="btn btn-outline" onClick={() => ref.current?.click()} disabled={busy}>
+          {busy ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}{busy ? 'Working…' : url ? 'Replace' : 'Upload'}
+        </button>
+        {url && <button type="button" className="pg-icon-btn danger" onClick={onRemove} disabled={busy} aria-label={`Remove ${label}`} title="Remove"><Trash2 size={16} /></button>}
+      </div>
+      <input ref={ref} type="file" accept="image/*" style={{ display: 'none' }}
+        onChange={e => { const f = e.target.files[0]; if (f) onUpload(f); e.target.value = ''; }} />
+    </div>
+  );
+}
+
+function BrandingTab({ settings, onRefresh, onSave, onDirty }) {
   const { authFetch } = useAuth();
-  const leftRef = useRef();
-  const rightRef = useRef();
   const [uploading, setUploading] = useState({ left: false, right: false });
-  const [verifierName, setVerifierName] = useState(settings?.verifier_name || 'ALYSSA MARIE L. MIJARES');
-  const [verifierPosition, setVerifierPosition] = useState(settings?.verifier_position || 'Acting College Administrator');
-  const [savingVerifier, setSavingVerifier] = useState(false);
-  const [verifierMsg, setVerifierMsg] = useState(null);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(null);
+  const s = useSave(onSave, onDirty);
+  const [verifierName, setVerifierName] = useState(settings?.verifier_name || '');
+  const [verifierPosition, setVerifierPosition] = useState(settings?.verifier_position || '');
 
   async function upload(side, file) {
     setError('');
@@ -84,216 +105,108 @@ function BrandingTab({ settings, onRefresh, onSave }) {
     }
   }
 
-  function LogoSlot({ side, label, url }) {
-    return (
-      <div style={{ flex: 1, minWidth: 200, position: 'relative' }}>
-        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8, color: 'var(--text)' }}>{label}</div>
-        <div style={{
-          width: '100%', height: 140, borderRadius: 12,
-          background: 'var(--gray)', border: '2px dashed var(--gray-border)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', position: 'relative',
-        }}>
-          {url
-            ? <img src={url} alt={label} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', padding: 12 }} />
-            : <div style={{ color: '#475569', fontSize: 12, textAlign: 'center' }}><Palette size={24} style={{ marginBottom: 6 }} /><br />No logo uploaded</div>
-          }
-          {url && (
-            <button 
-              onClick={() => setConfirmDelete(side)}
-              title="Remove Logo"
-              style={{ position: 'absolute', top: 8, right: 8, background: '#ef4444', color: '#fff', border: 'none', borderRadius: '50%', width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', zIndex: 2 }}
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-        <button
-          className="btn btn-secondary"
-          style={{ marginTop: 10, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
-          onClick={() => (side === 'left' ? leftRef : rightRef).current?.click()}
-          disabled={uploading[side]}
-        >
-          {uploading[side] ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
-          {uploading[side] ? 'Uploading…' : url ? 'Replace Logo' : 'Upload Logo'}
-        </button>
-        <input ref={side === 'left' ? leftRef : rightRef} type="file" accept="image/*" style={{ display: 'none' }}
-          onChange={e => { const f = e.target.files[0]; if (f) upload(side, f); e.target.value = ''; }} />
-      </div>
-    );
-  }
-
   return (
-    <div>
-      <h3 style={{ marginTop: 0, fontSize: 16, marginBottom: 4 }}>Organization Logos</h3>
-      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 20 }}>
-        These logos appear in exported DTR documents. Old logos are automatically removed from Cloudinary when replaced.
-      </p>
-      {error && <div className="alert alert-danger" style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'center' }}><AlertTriangle size={14} />{error}</div>}
-      <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
-        <LogoSlot side="left" label="Left Logo (Organization)" url={settings?.logo_left_url} />
-        <LogoSlot side="right" label="Right Logo (School)" url={settings?.logo_right_url} />
-      </div>
+    <>
+      <section className="pg-section">
+        <h3>Logos</h3>
+        <p className="pg-muted">Printed on exported DTRs and attendance sheets.</p>
+        <Problem text={error} />
+        <div className="pg-two">
+          <LogoSlot label="Left logo (organization)" url={settings?.logo_left_url} busy={uploading.left} onUpload={f => upload('left', f)} onRemove={() => setConfirmDelete('left')} />
+          <LogoSlot label="Right logo (school)" url={settings?.logo_right_url} busy={uploading.right} onUpload={f => upload('right', f)} onRemove={() => setConfirmDelete('right')} />
+        </div>
+      </section>
+
+      <section className="pg-section">
+        <h3>Verifying official</h3>
+        <p className="pg-muted">Printed at the bottom of every DTR strip.</p>
+        <Problem text={s.error} />
+        <div className="form-grid">
+          <label className="form-group"><span className="form-label">Name</span>
+            <input className="form-input" value={verifierName} placeholder="JUAN DELA CRUZ" onChange={e => { setVerifierName(e.target.value); s.setDirty(true); }} /></label>
+          <label className="form-group"><span className="form-label">Position</span>
+            <input className="form-input" value={verifierPosition} placeholder="Acting College Administrator" onChange={e => { setVerifierPosition(e.target.value); s.setDirty(true); }} /></label>
+        </div>
+      </section>
+      <SaveBar dirty={s.dirty} saving={s.saving} onSave={() => s.save({ verifier_name: verifierName, verifier_position: verifierPosition })} />
 
       {confirmDelete && (
-        <div className="modal-overlay">
-          <div className="modal-content card" style={{ maxWidth: 400, margin: '20px auto', padding: 24 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
-              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: 'var(--red)', display: 'flex', alignItems: 'center', gap: 8 }}>
-                <AlertTriangle size={20} /> Remove Logo?
-              </h3>
-              <button 
-                onClick={() => setConfirmDelete(null)} 
-                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 4, display: 'flex', borderRadius: 4 }}
-                onMouseOver={e => e.currentTarget.style.background = 'var(--gray)'}
-                onMouseOut={e => e.currentTarget.style.background = 'transparent'}
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <p style={{ margin: '0 0 24px 0', fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              Are you sure you want to remove the <strong>{confirmDelete === 'left' ? 'Left (Organization)' : 'Right (School)'}</strong> logo? 
-              This action is permanent and will instantly remove the image from the server and all future DTR exports.
-            </p>
-            <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn btn-secondary" onClick={() => setConfirmDelete(null)}>Cancel</button>
-              <button className="btn btn-danger" onClick={() => handleRemove(confirmDelete)}>
-                {uploading[confirmDelete] ? <Loader2 size={14} className="spin" /> : 'Yes, Remove Logo'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Dialog title="Remove logo" icon={<AlertTriangle size={18} color="#b42318" />} busy={uploading[confirmDelete]} onClose={() => setConfirmDelete(null)}
+          footer={(
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirmDelete(null)}>Cancel</button>
+              <button type="button" className="btn btn-danger" onClick={() => handleRemove(confirmDelete)} disabled={uploading[confirmDelete]}>{uploading[confirmDelete] ? 'Removing…' : 'Remove logo'}</button>
+            </>
+          )}>
+          <p>The {confirmDelete === 'left' ? 'organization' : 'school'} logo is deleted and no longer printed on new exports.</p>
+        </Dialog>
       )}
-
-      <div style={{ marginTop: 32, borderTop: '1px solid var(--gray-border)', paddingTop: 24 }}>
-        <h3 style={{ marginTop: 0, fontSize: 16, marginBottom: 4 }}>DTR Document</h3>
-        <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 16 }}>
-          The name and position printed at the bottom of every DTR strip as the verifying official.
-        </p>
-        {verifierMsg && (
-          <div className={`alert alert-${verifierMsg.type}`} style={{ marginBottom: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
-            {verifierMsg.type === 'danger' ? <AlertTriangle size={14} /> : null}
-            {verifierMsg.text}
-          </div>
-        )}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 480 }}>
-          <div>
-            <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 4, color: 'var(--text)' }}>Verifier Name</label>
-            <input
-              className="form-input"
-              value={verifierName}
-              onChange={e => setVerifierName(e.target.value)}
-              placeholder="e.g. JUAN DELA CRUZ"
-            />
-          </div>
-          <div>
-            <label style={{ fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 4, color: 'var(--text)' }}>Verifier Position / Title</label>
-            <input
-              className="form-input"
-              value={verifierPosition}
-              onChange={e => setVerifierPosition(e.target.value)}
-              placeholder="e.g. Acting College Administrator"
-            />
-          </div>
-          <button
-            className="btn btn-primary"
-            style={{ alignSelf: 'flex-start', display: 'flex', alignItems: 'center', gap: 8 }}
-            disabled={savingVerifier}
-            onClick={async () => {
-              setSavingVerifier(true);
-              setVerifierMsg(null);
-              try {
-                await onSave({ verifier_name: verifierName, verifier_position: verifierPosition });
-                setVerifierMsg({ type: 'success', text: 'Verifier details saved!' });
-              } catch (e) {
-                setVerifierMsg({ type: 'danger', text: e.message || 'Save failed.' });
-              } finally {
-                setSavingVerifier(false);
-              }
-            }}
-          >
-            {savingVerifier ? <Loader2 size={14} className="spin" /> : null}
-            Save Verifier
-          </button>
-        </div>
-      </div>
-    </div>
+    </>
   );
 }
 
-// ── Organization Tab ──────────────────────────────────────────────────────────
-function OrganizationTab({ settings, onSave }) {
+// ── Offices ───────────────────────────────────────────────────────────────────
+function OrganizationTab({ settings, onSave, onDirty }) {
   const [offices, setOffices] = useState(settings?.offices ?? []);
   const [newOffice, setNewOffice] = useState('');
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const s = useSave(onSave, onDirty);
+  const { setDirty, setError } = s;
 
-  useEffect(() => { setOffices(settings?.offices ?? []); setDirty(false); }, [settings]);
+  useEffect(() => { setOffices(settings?.offices ?? []); setDirty(false); }, [settings, setDirty]);
 
   function add() {
     const v = newOffice.trim();
-    if (!v || offices.includes(v)) return;
-    setOffices(o => [...o, v]); setNewOffice(''); setDirty(true);
-  }
-
-  function remove(o) { setOffices(prev => prev.filter(x => x !== o)); setDirty(true); }
-
-  async function save() {
-    setSaving(true); setError('');
-    try { await onSave({ offices }); setDirty(false); } catch (e) { setError(e.message); } finally { setSaving(false); }
+    if (!v) return;
+    if (offices.some(o => o.toLowerCase() === v.toLowerCase())) { setError(`"${v}" is already on the list.`); return; }
+    setError(''); setOffices(o => [...o, v]); setNewOffice(''); setDirty(true);
   }
 
   return (
-    <div>
-      <h3 style={{ marginTop: 0, fontSize: 16, marginBottom: 4 }}>Office List</h3>
-      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 16 }}>
-        Controls the office dropdown when adding or editing employees. Removing an office will display it as <em>(Legacy)</em> for existing employees that hold it.
-      </p>
-      {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-        <input className="form-input" style={{ flex: 1 }} value={newOffice}
-          onChange={e => setNewOffice(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && add()}
-          placeholder="New office name…" />
-        <button className="btn btn-primary" onClick={add} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Plus size={14} />Add
-        </button>
+    <>
+      <h3 className="pg-h3">Offices ({offices.length})</h3>
+      <p className="pg-muted" style={{ marginBottom: 14 }}>The choices when you add or edit an employee. Removing one does not change employees who already have it.</p>
+      <Problem text={s.error} />
+      <div className="ss-add">
+        <input className="form-input" aria-label="New office" value={newOffice} placeholder="New office name"
+          onChange={e => setNewOffice(e.target.value)} onKeyDown={e => e.key === 'Enter' && add()} />
+        <button type="button" className="btn btn-outline" onClick={add} disabled={!newOffice.trim()}><Plus size={15} /> Add</button>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 380, overflowY: 'auto' }}>
-        {offices.map(o => (
-          <div key={o} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: 'var(--gray)', borderRadius: 8, border: '1px solid var(--gray-border)' }}>
-            <Building2 size={14} style={{ color: 'var(--navy)', flexShrink: 0 }} />
-            <span style={{ flex: 1, fontSize: 14 }}>{o}</span>
-            <button onClick={() => remove(o)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: 4, borderRadius: 4, display: 'flex' }}>
-              <Trash2 size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
-      <SaveBar dirty={dirty} saving={saving} onSave={save} />
-    </div>
+      {offices.length > 0 ? (
+        <ul className="ss-items">
+          {offices.map(o => (
+            <li key={o}>
+              <span>{o}</span>
+              <button type="button" className="pg-icon-btn danger" aria-label={`Remove ${o}`} title="Remove"
+                onClick={() => { setOffices(prev => prev.filter(x => x !== o)); setDirty(true); }}><Trash2 size={15} /></button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="pg-muted">No offices yet. Add the first one above.</p>}
+      <SaveBar dirty={s.dirty} saving={s.saving} onSave={() => s.save({ offices })} />
+    </>
   );
 }
 
-// ── Roles & Permissions Tab ───────────────────────────────────────────────────
-function RolesTab({ settings, onSave }) {
+// ── Roles & permissions ───────────────────────────────────────────────────────
+function RolesTab({ settings, onSave, onDirty }) {
   const [caps, setCaps] = useState(settings?.role_capabilities ?? {});
   const [newRoleName, setNewRoleName] = useState('');
-  const [expandedRole, setExpandedRole] = useState(null);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [removing, setRemoving] = useState(null);
+  const s = useSave(onSave, onDirty);
+  const { setDirty, setError } = s;
 
-  useEffect(() => { setCaps(settings?.role_capabilities ?? {}); setDirty(false); }, [settings]);
+  useEffect(() => { setCaps(settings?.role_capabilities ?? {}); setDirty(false); }, [settings, setDirty]);
 
   function addRole() {
     const v = newRoleName.trim();
-    if (!v || caps[v]) return;
-    setCaps(c => ({ ...c, [v]: { is_protected: false, capabilities: [] } }));
+    if (!v) return;
+    if (Object.keys(caps).some(r => r.toLowerCase() === v.toLowerCase())) { setError(`The role "${v}" already exists.`); return; }
+    setError(''); setCaps(c => ({ ...c, [v]: { is_protected: false, capabilities: [] } }));
     setNewRoleName(''); setDirty(true);
   }
 
   function removeRole(role) {
+    setRemoving(null);
     if (caps[role]?.is_protected) return;
     setCaps(c => { const n = { ...c }; delete n[role]; return n; });
     setDirty(true);
@@ -308,215 +221,172 @@ function RolesTab({ settings, onSave }) {
     setDirty(true);
   }
 
-  async function save() {
-    setSaving(true); setError('');
-    try { await onSave({ role_capabilities: caps }); setDirty(false); } catch (e) { setError(e.message); } finally { setSaving(false); }
-  }
-
   return (
-    <div>
-      <h3 style={{ marginTop: 0, fontSize: 16, marginBottom: 4 }}>Roles & Capabilities</h3>
-      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 16 }}>
-        Define roles and the pages/actions each can access. <strong>Protected roles</strong> <Lock size={11} style={{ verticalAlign: 'middle' }} /> cannot be deleted or renamed.
-      </p>
-      {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
-
-      <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
-        <input className="form-input" style={{ flex: 1 }} value={newRoleName}
-          onChange={e => setNewRoleName(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && addRole()}
-          placeholder="New role name (e.g. SA Adviser)…" />
-        <button className="btn btn-primary" onClick={addRole} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Plus size={14} />Add Role
-        </button>
+    <>
+      <h3 className="pg-h3">What each role can do</h3>
+      <p className="pg-muted" style={{ marginBottom: 14 }}>Everyone can see their own dashboard, the employee list, live attendance and the fund. Tick a box to allow more.</p>
+      <Problem text={s.error} />
+      <div className="pg-table-wrap">
+        <table className="pg-table ss-matrix">
+          <thead><tr><th>Role</th>{ALL_CAPABILITIES.map(c => <th key={c.key} title={c.hint}>{c.label}</th>)}<th><span className="pg-sub">Remove</span></th></tr></thead>
+          <tbody>
+            {Object.entries(caps).map(([role, data]) => (
+              <tr key={role}>
+                <td>{role}</td>
+                {ALL_CAPABILITIES.map(c => (
+                  <td key={c.key}>
+                    <label title={`${role}: ${c.label}`}>
+                      <input type="checkbox" aria-label={`${role}: ${c.label}`} disabled={role === 'SuperAdmin'}
+                        checked={(data.capabilities ?? []).includes(c.key)} onChange={() => toggleCap(role, c.key)} />
+                    </label>
+                  </td>
+                ))}
+                <td>{data.is_protected ? <span className="pg-sub">Built in</span> : (
+                  <button type="button" className="pg-icon-btn danger" aria-label={`Remove ${role}`} title="Remove role" onClick={() => setRemoving(role)}><Trash2 size={15} /></button>
+                )}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {Object.entries(caps).map(([role, data]) => {
-          const isExpanded = expandedRole === role;
-          return (
-            <div key={role} style={{ background: 'var(--gray)', border: '1px solid var(--gray-border)', borderRadius: 10, overflow: 'hidden' }}>
-              <div
-                onClick={() => setExpandedRole(isExpanded ? null : role)}
-                style={{ display: 'flex', alignItems: 'center', gap: 10, padding: 16, cursor: 'pointer', background: isExpanded ? 'var(--gray)' : 'transparent' }}
-              >
-                <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', width: 20 }}>
-                  {isExpanded ? <ChevronDown size={18} color="var(--text-muted)" /> : <ChevronRight size={18} color="var(--text-muted)" />}
-                </div>
-                {data.is_protected
-                  ? <Lock size={14} style={{ color: '#f59e0b', flexShrink: 0 }} title="Protected — cannot be deleted" />
-                  : <Unlock size={14} style={{ color: '#475569', flexShrink: 0 }} />}
-                <span style={{ fontWeight: 600, fontSize: 15, flex: 1 }}>{role}</span>
-                {!data.is_protected && (
-                  <button onClick={(e) => { e.stopPropagation(); removeRole(role); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: 4, borderRadius: 4, display: 'flex' }}>
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </div>
-
-              {isExpanded && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '0 16px 16px 46px' }}>
-                  {ALL_CAPABILITIES.map(({ key, label }) => {
-                    const checked = (data.capabilities ?? []).includes(key);
-                    const disabled = role === 'SuperAdmin';
-                    return (
-                      <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: disabled ? 'default' : 'pointer', fontSize: 13, opacity: disabled ? 0.7 : 1 }}>
-                        <div onClick={() => !disabled && toggleCap(role, key)} style={{
-                          width: 18, height: 18, borderRadius: 5, flexShrink: 0,
-                          border: `2px solid ${checked ? 'var(--navy)' : '#334155'}`,
-                          background: checked ? 'var(--navy)' : 'transparent',
-                          display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          transition: 'all 0.15s', cursor: disabled ? 'default' : 'pointer',
-                        }}>
-                          {checked && <Check size={11} color="#fff" />}
-                        </div>
-                        <span style={{ color: checked ? 'var(--text)' : 'var(--text-muted)' }}>{label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )
-        })}
+      <div className="ss-add" style={{ marginTop: 18, marginBottom: 0 }}>
+        <input className="form-input" aria-label="New role" value={newRoleName} placeholder="New role name, such as SA Adviser"
+          onChange={e => setNewRoleName(e.target.value)} onKeyDown={e => e.key === 'Enter' && addRole()} />
+        <button type="button" className="btn btn-outline" onClick={addRole} disabled={!newRoleName.trim()}><Plus size={15} /> Add role</button>
       </div>
-      <SaveBar dirty={dirty} saving={saving} onSave={save} />
-    </div>
+      <SaveBar dirty={s.dirty} saving={s.saving} onSave={() => s.save({ role_capabilities: caps })} />
+
+      {removing && (
+        <Dialog title="Remove role" icon={<AlertTriangle size={18} color="#b42318" />} onClose={() => setRemoving(null)}
+          footer={(
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setRemoving(null)}>Cancel</button>
+              <button type="button" className="btn btn-danger" onClick={() => removeRole(removing)}>Remove role</button>
+            </>
+          )}>
+          <p>Anyone who still has the <strong>{removing}</strong> role loses its permissions once you save. Give them another role first on the Employees & Accounts page.</p>
+        </Dialog>
+      )}
+    </>
   );
 }
 
-// ── Attendance Rules Tab ───────────────────────────────────────────────────────
-function AttendanceTab({ settings, onSave }) {
-  const [amThreshold, setAmThreshold] = useState(settings?.late_threshold_am ?? '08:00');
-  const [pmThreshold, setPmThreshold] = useState(settings?.late_threshold_pm ?? '13:00');
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+// ── Attendance rules ──────────────────────────────────────────────────────────
+function AttendanceTab({ settings, onSave, onDirty }) {
+  const [am, setAm] = useState(settings?.late_threshold_am ?? '08:00');
+  const [pm, setPm] = useState(settings?.late_threshold_pm ?? '13:00');
+  const s = useSave(onSave, onDirty);
+  const { setDirty } = s;
 
   useEffect(() => {
-    setAmThreshold(settings?.late_threshold_am ?? '08:00');
-    setPmThreshold(settings?.late_threshold_pm ?? '13:00');
+    setAm(settings?.late_threshold_am ?? '08:00');
+    setPm(settings?.late_threshold_pm ?? '13:00');
     setDirty(false);
-  }, [settings]);
-
-  async function save() {
-    setSaving(true); setError('');
-    try { await onSave({ late_threshold_am: amThreshold, late_threshold_pm: pmThreshold }); setDirty(false); }
-    catch (e) { setError(e.message); } finally { setSaving(false); }
-  }
+  }, [settings, setDirty]);
 
   return (
-    <div>
-      <h3 style={{ marginTop: 0, fontSize: 16, marginBottom: 4 }}>Lateness Thresholds</h3>
-      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 4 }}>
-        Arrivals after these times are flagged as late. Changes apply to <strong>new scans only</strong> — existing attendance records are not retroactively updated.
-      </p>
-      <div className="alert alert-warning" style={{ marginBottom: 20, fontSize: 13, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <AlertTriangle size={14} />
-        Changing these values will affect lateness anomaly detection starting from the next QR scan. Historical records are never rewritten.
+    <>
+      <h3 className="pg-h3">When is someone late?</h3>
+      <p className="pg-muted" style={{ marginBottom: 14 }}>A scan one minute after this time counts as late.</p>
+      <Problem text={s.error} />
+      <div className="form-grid">
+        <label className="form-group"><span className="form-label">AM duty starts</span>
+          <input type="time" className="form-input" value={am} onChange={e => { setAm(e.target.value); setDirty(true); }} /></label>
+        <label className="form-group"><span className="form-label">PM duty starts</span>
+          <input type="time" className="form-input" value={pm} onChange={e => { setPm(e.target.value); setDirty(true); }} /></label>
       </div>
-      {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
-      <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
-        {[['AM Duty — Late after', amThreshold, setAmThreshold], ['PM Duty — Late after', pmThreshold, setPmThreshold]].map(([label, val, setter]) => (
-          <div key={label} style={{ flex: 1, minWidth: 180 }}>
-            <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{label}</label>
-            <input type="time" className="form-input" value={val}
-              onChange={e => { setter(e.target.value); setDirty(true); }} />
-          </div>
-        ))}
+      <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+        Dashboards judge every day by these times, past days included. Saved late counts for a cutoff update the next time one of that person’s scans in it is added or corrected.
       </div>
-      <SaveBar dirty={dirty} saving={saving} onSave={save} />
-    </div>
+      <SaveBar dirty={s.dirty} saving={s.saving} onSave={() => {
+        if (!am || !pm) { s.setError('Set a time for both duties.'); return; }
+        s.save({ late_threshold_am: am, late_threshold_pm: pm });
+      }} />
+    </>
   );
 }
 
-// ── Generator Defaults Tab ────────────────────────────────────────────────────
-function GeneratorTab({ settings, onSave }) {
-  const [targetHours, setTargetHours] = useState(settings?.default_daily_target_hours ?? 8);
+// ── DTR defaults ──────────────────────────────────────────────────────────────
+function HoursField({ label, hint, value, onChange, max, step = 0.5 }) {
+  return (
+    <label className="form-group">
+      <span className="form-label">{label}</span>
+      <input type="number" className="form-input" value={value} min={0} max={max} step={step} onChange={e => onChange(e.target.value)} />
+      {hint && <span className="pg-hint">{hint}</span>}
+    </label>
+  );
+}
+
+function GeneratorTab({ settings, onSave, onDirty }) {
+  const [target, setTarget] = useState(settings?.default_daily_target_hours ?? 8);
   const [fixMin, setFixMin] = useState(settings?.generator_fix_hours_min ?? 4);
   const [fixMax, setFixMax] = useState(settings?.generator_fix_hours_max ?? 4);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const s = useSave(onSave, onDirty);
+  const { setDirty, setError } = s;
+  const change = setter => v => { setter(v); setDirty(true); };
 
   useEffect(() => {
-    setTargetHours(settings?.default_daily_target_hours ?? 8);
+    setTarget(settings?.default_daily_target_hours ?? 8);
     setFixMin(settings?.generator_fix_hours_min ?? 4);
     setFixMax(settings?.generator_fix_hours_max ?? 4);
     setDirty(false);
-  }, [settings]);
+  }, [settings, setDirty]);
 
-  async function save() {
-    if (Number(fixMin) > Number(fixMax)) { setError('Minimum hours cannot exceed maximum.'); return; }
-    setSaving(true); setError('');
-    try {
-      await onSave({ default_daily_target_hours: Number(targetHours), generator_fix_hours_min: Number(fixMin), generator_fix_hours_max: Number(fixMax) });
-      setDirty(false);
-    } catch (e) { setError(e.message); } finally { setSaving(false); }
-  }
-
-  function Field({ label, hint, value, setter, min, max, step }) {
-    return (
-      <div style={{ flex: 1, minWidth: 160 }}>
-        <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{label}</label>
-        {hint && <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>{hint}</div>}
-        <input type="number" className="form-input" value={value} min={min} max={max} step={step ?? 0.5}
-          onChange={e => { setter(e.target.value); setDirty(true); }} />
-      </div>
-    );
+  function save() {
+    if ([target, fixMin, fixMax].some(v => v === '' || Number.isNaN(Number(v)))) { setError('Fill in all three numbers.'); return; }
+    if (Number(fixMin) > Number(fixMax)) { setError('The shortest duty cannot be longer than the longest.'); return; }
+    s.save({ default_daily_target_hours: Number(target), generator_fix_hours_min: Number(fixMin), generator_fix_hours_max: Number(fixMax) });
   }
 
   return (
-    <div>
-      <h3 style={{ marginTop: 0, fontSize: 16, marginBottom: 4 }}>Generator Defaults</h3>
-      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 20 }}>
-        Controls default values in the DTR Generator wizard.
-      </p>
-      {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
-      <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginBottom: 24 }}>
-        <Field label="Default Daily Target Hours" hint="Pre-fills Step 3 for each week." value={targetHours} setter={setTargetHours} min={0} max={24} step={1} />
-      </div>
-      <h4 style={{ fontSize: 14, marginBottom: 4, marginTop: 0 }}>Fix / Fix All Clamp Range</h4>
-      <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0, marginBottom: 12 }}>
-        When Fix/Fix All adjusts a duty block, the generated hours per block (AM or PM) are clamped within this range. <strong>Note: enforced by the UI only</strong> — see system audit log for tracked changes.
-      </p>
-      <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
-        <Field label="Minimum hours per block" hint="AM block and PM block each independently." value={fixMin} setter={setFixMin} min={0} max={12} />
-        <Field label="Maximum hours per block" value={fixMax} setter={setFixMax} min={0} max={12} />
-      </div>
-      <SaveBar dirty={dirty} saving={saving} onSave={save} />
-    </div>
+    <>
+      <Problem text={s.error} />
+      <section className="pg-section">
+        <h3>Hours per day</h3>
+        <p className="pg-muted">Filled in for each week when you generate simulated DTRs. You can still change it there.</p>
+        <div className="form-grid"><HoursField label="Target hours a day" value={target} onChange={change(setTarget)} max={24} step={1} /></div>
+      </section>
+      <section className="pg-section">
+        <h3>Limits for Fix</h3>
+        <p className="pg-muted">When you use Fix or Fix all on scanned times, the duty length stays between these.</p>
+        <div className="form-grid">
+          <HoursField label="Shortest duty (hours)" value={fixMin} onChange={change(setFixMin)} max={12} />
+          <HoursField label="Longest duty (hours)" value={fixMax} onChange={change(setFixMax)} max={12} />
+        </div>
+      </section>
+      <SaveBar dirty={s.dirty} saving={s.saving} onSave={save} />
+    </>
   );
 }
 
-// ── Main SystemSettings Page ──────────────────────────────────────────────────
+// ── Page ──────────────────────────────────────────────────────────────────────
+const TABS = [
+  { id: 'branding', label: 'Branding', icon: <Palette size={17} /> },
+  { id: 'organization', label: 'Offices', icon: <Building2 size={17} /> },
+  { id: 'roles', label: 'Roles & permissions', icon: <Shield size={17} /> },
+  { id: 'attendance', label: 'Attendance rules', icon: <Clock size={17} /> },
+  { id: 'generator', label: 'DTR defaults', icon: <Sliders size={17} /> },
+];
+
 export default function SystemSettings() {
-  const { isSuperAdmin, authFetch, fetchSettings: refreshAuth } = useAuth();
+  const { isSuperAdmin, canManageStorage, authFetch, fetchSettings: refreshAuth } = useAuth();
   const [tab, setTab] = useState('branding');
   const [settings, setSettings] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [nextTab, setNextTab] = useState(null);
+  const [toast, setToast] = useState(null);
 
-  // Guard: redirect non-System Admins who somehow land here
-  if (!isSuperAdmin) {
-    return (
-      <div className="card" style={{ textAlign: 'center', padding: 40 }}>
-        <Shield size={40} style={{ color: '#ef4444', marginBottom: 12 }} />
-        <div style={{ fontWeight: 600, fontSize: 16 }}>Access Denied</div>
-        <div style={{ color: 'var(--text-muted)', marginTop: 6, fontSize: 14 }}>System Settings is restricted to System Admins only.</div>
-      </div>
-    );
-  }
-
-  async function loadSettings() {
+  const loadSettings = useCallback(async () => {
+    setError('');
     try {
       const res = await authFetch(`${API_BASE}/system-settings/`);
-      if (!res.ok) throw new Error('Failed to load settings');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setSettings(await res.json());
-    } catch (e) { setError(e.message); } finally { setLoading(false); }
-  }
+    } catch (e) { setError(e.message); }
+  }, [authFetch]);
 
-  useEffect(() => { loadSettings(); }, []);
+  useEffect(() => { if (isSuperAdmin) loadSettings(); }, [isSuperAdmin, loadSettings]);
 
   async function handleSave(patch) {
     const res = await authFetch(`${API_BASE}/system-settings/`, {
@@ -524,68 +394,57 @@ export default function SystemSettings() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    if (!res.ok) {
-      const d = await res.json();
-      throw new Error(d.error || 'Save failed');
-    }
-    const updated = await res.json();
-    setSettings(updated);
-    // Refresh AuthContext so other pages get the new settings immediately
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `The settings could not be saved (HTTP ${res.status}).`);
+    setSettings(data);
+    setToast({ message: 'Settings saved.', key: Date.now() });
+    // Other pages read these settings from the auth context
     await refreshAuth();
   }
 
-  const TABS = [
-    { id: 'branding', label: 'Branding', icon: <Palette size={16} /> },
-    { id: 'organization', label: 'Offices', icon: <Building2 size={16} /> },
-    { id: 'roles', label: 'Roles & Permissions', icon: <Shield size={16} /> },
-    { id: 'attendance', label: 'Attendance Rules', icon: <Clock size={16} /> },
-    { id: 'generator', label: 'Generator Defaults', icon: <Sliders size={16} /> },
-    { id: 'storage', label: 'Data & Storage', icon: <HardDrive size={16} /> },
-  ];
+  function go(id) { setDirty(false); setNextTab(null); setTab(id); }
 
+  if (!isSuperAdmin) return <div className="pg"><div className="card empty-state">Only system admins can open System Settings.</div></div>;
+
+  const props = { settings, onSave: handleSave, onDirty: setDirty };
   return (
-    <div>
-      <div className="sysset-header">
-        <h2>System Settings</h2>
-        <p>Configure branding, offices, roles, attendance rules, and generator defaults.</p>
-      </div>
-      <div className="sysset-layout">
-        <div className="sysset-sidebar">
-          {TABS.map(t => <TabBtn key={t.id} id={t.id} active={tab === t.id} icon={t.icon} label={t.label} onClick={setTab} />)}
+    <div className="pg">
+      <PageHero title="System settings" sub="Applies to everyone who uses the system.">
+        {canManageStorage && (
+          <button type="button" className="btn" onClick={() => window.dispatchEvent(new CustomEvent('navigate-to', { detail: 'data-management' }))}>
+            <HardDrive size={16} /> Data & storage <ChevronRight size={15} />
+          </button>
+        )}
+      </PageHero>
+      <div className="ss-layout">
+        <div className="ss-nav" role="tablist" aria-label="Settings">
+          {TABS.map(t => (
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
+              onClick={() => { if (t.id !== tab) { dirty ? setNextTab(t.id) : go(t.id); } }}>{t.icon}{t.label}</button>
+          ))}
         </div>
-        <div className="sysset-content">
-          {loading ? (
-            <div className="card" style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><Loader2 size={24} className="spin" /></div>
-          ) : error ? (
-            <div className="card"><div className="alert alert-danger">{error}</div></div>
+        <div className="card">
+          {error && !settings ? (
+            <div className="alert alert-danger">The settings could not be loaded ({error}). <button type="button" className="pg-link" onClick={loadSettings}>Try again</button></div>
+          ) : !settings ? (
+            <Loading label="Loading settings">
+              <Skel w={180} h={18} /><Skel w="60%" h={12} style={{ margin: '10px 0 24px' }} />
+              {[0, 1, 2].map(i => <div key={i} style={{ marginBottom: 20 }}><Skel w={120} h={12} /><Skel h={40} r={8} style={{ marginTop: 8, maxWidth: 420 }} /></div>)}
+            </Loading>
           ) : (
-            <div className="card" style={{ padding: 24 }}>
-              {tab === 'branding' && <BrandingTab settings={settings} onRefresh={loadSettings} onSave={handleSave} />}
-              {tab === 'organization' && <OrganizationTab settings={settings} onSave={handleSave} />}
-              {tab === 'roles' && <RolesTab settings={settings} onSave={handleSave} />}
-              {tab === 'attendance' && <AttendanceTab settings={settings} onSave={handleSave} />}
-              {tab === 'generator' && <GeneratorTab settings={settings} onSave={handleSave} />}
-              {tab === 'storage' && (
-                <div className="sysset-empty">
-                  <HardDrive size={40} />
-                  <h3 style={{ color: 'var(--text)', marginBottom: 6 }}>Data & Storage Management</h3>
-                  <p style={{ maxWidth: 360, margin: '0 auto 18px' }}>
-                    Manage Cloudinary assets, profile pictures, attendance proofs, and orphaned uploads from the dedicated dashboard.
-                  </p>
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => window.dispatchEvent(new CustomEvent('navigate-to', { detail: 'data-management' }))}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
-                  >
-                    Open Data & Storage <ChevronRight size={16} />
-                  </button>
-                </div>
-              )}
-            </div>
+            <>
+              {tab === 'branding' && <BrandingTab {...props} onRefresh={loadSettings} />}
+              {tab === 'organization' && <OrganizationTab {...props} />}
+              {tab === 'roles' && <RolesTab {...props} />}
+              {tab === 'attendance' && <AttendanceTab {...props} />}
+              {tab === 'generator' && <GeneratorTab {...props} />}
+            </>
           )}
         </div>
       </div>
+      <ConfirmModal isOpen={!!nextTab} title="Leave unsaved changes?" message="The changes on this tab have not been saved."
+        confirmLabel="Discard changes" cancelLabel="Stay here" onConfirm={() => go(nextTab)} onCancel={() => setNextTab(null)} />
+      {toast && <Toast key={toast.key} type="success" message={toast.message} onClose={() => setToast(null)} />}
     </div>
   );
 }
-

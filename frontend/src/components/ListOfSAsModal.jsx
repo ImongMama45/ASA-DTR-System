@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { SkelPeople } from './Skeleton';
 import { X, Sun, Moon, ChevronDown, ChevronUp, Users } from "lucide-react";
 import { fetchLiveAttendance, fetchAttendanceAnomalies, fetchEmployees } from "../hooks/useSync";
 
@@ -342,7 +343,7 @@ export default function ListOfSAsModal({ onClose }) {
               <div>
                 <div style={{ fontSize: 15, fontWeight: 800, color: "#f8fafc" }}>Member Status</div>
                 <div style={{ fontSize: 11, color: "#475569", marginTop: 1 }}>
-                  {cutoffLabel(cur.year, cur.month, cur.cutoff)} · {employees.length} total
+                  {cutoffLabel(cur.year, cur.month, cur.cutoff)} {loading ? "" : ` · ${employees.length} total`}
                 </div>
               </div>
             </div>
@@ -359,7 +360,7 @@ export default function ListOfSAsModal({ onClose }) {
                   background: bg, fontSize: 12, fontWeight: 700, color,
                 }}>
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: dot }} />
-                  {label} {count}
+                  {label} {loading ? "–" : count}
                 </div>
               ))}
             </div>
@@ -396,9 +397,7 @@ export default function ListOfSAsModal({ onClose }) {
         {/* Body */}
         <div style={{ paddingBottom: 8 }} onClick={e => e.stopPropagation()}>
           {loading ? (
-            <div style={{ padding: 56, textAlign: "center" }}>
-              <div style={{ fontSize: 13, color: "#94a3b8" }}>Loading members…</div>
-            </div>
+            <div style={{ padding: "10px 22px" }}><SkelPeople rows={7} badge label="Loading members" /></div>
           ) : employees.length === 0 ? (
             <div style={{ padding: 56, textAlign: "center" }}>
               <Users size={32} color="#e2e8f0" />

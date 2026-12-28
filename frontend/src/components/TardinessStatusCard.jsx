@@ -1,4 +1,5 @@
 import { useState, useEffect, Fragment } from 'react';
+import { SkelTable } from './Skeleton';
 import { Users, ChevronLeft, ChevronRight, RefreshCw, ChevronDown, ChevronUp, Sun, Moon, Calendar, Clock, UserX } from 'lucide-react';
 import LaCard from './LaCard';
 
@@ -215,7 +216,7 @@ export default function TardinessStatusCard() {
   return (
     <LaCard
       id="la-tardy" icon={Users} title="Tardiness and absences"
-      sub={`Today: ${counts.ontime} on time, ${counts.late} late, ${counts.absent} absent`}
+      sub={loading && !data.length ? 'Loading…' : `Today: ${counts.ontime} on time, ${counts.late} late, ${counts.absent} absent`}
       open={expanded} onToggle={() => setExpanded(!expanded)}
       actions={
         <>
@@ -234,7 +235,7 @@ export default function TardinessStatusCard() {
           <button type="button" role="tab" aria-selected={activeTab === 'absences'} onClick={() => setActiveTab('absences')}><UserX size={14} aria-hidden="true" /> Absences</button>
         </div>
         {loading ? (
-          <div className="la-empty">Loading this cutoff…</div>
+          <div className="la-sched-grid"><SkelTable rows={6} cols={4} label="Loading this cutoff" /><SkelTable rows={6} cols={4} label="" /></div>
         ) : data.length === 0 ? (
           <div className="la-empty">No records for this cutoff.</div>
         ) : (

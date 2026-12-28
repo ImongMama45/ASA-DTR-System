@@ -1,14 +1,19 @@
 import React from 'react';
+import { useExitGhost } from '../hooks/useExitGhost';
 
-export default function ConfirmModal({ isOpen, title, message, onConfirm, onCancel, children, confirmLabel = 'Confirm', cancelLabel = 'Cancel', customActions, showCloseIcon }) {
-  if (!isOpen) return null;
+export default function ConfirmModal({ isOpen, ...props }) {
+  return isOpen ? <ConfirmBox {...props} /> : null;
+}
+
+function ConfirmBox({ title, message, onConfirm, onCancel, children, confirmLabel = 'Confirm', cancelLabel = 'Cancel', customActions, showCloseIcon }) {
+  const ghostRef = useExitGhost();
 
   return (
-    <div style={{
+    <div className="cm-overlay" ref={ghostRef} style={{
       position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
       backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999
     }}>
-      <div style={{
+      <div className="cm-box" role="dialog" aria-modal="true" aria-label={title} style={{
         background: '#fff', padding: 32, borderRadius: 12, width: 420, maxWidth: '90%',
         boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)'
       }}>
@@ -36,7 +41,7 @@ export default function ConfirmModal({ isOpen, title, message, onConfirm, onCanc
               </button>
               <button 
                 onClick={onConfirm} 
-                style={{ padding: '8px 16px', borderRadius: 6, border: 'none', background: '#1e293b', color: '#fff', cursor: 'pointer', fontWeight: 600 }}>
+                style={{ padding: '8px 16px', borderRadius: 6, border: 'none', background: 'var(--navy)', color: '#fff', cursor: 'pointer', fontWeight: 600 }}>
                 {confirmLabel}
               </button>
             </>

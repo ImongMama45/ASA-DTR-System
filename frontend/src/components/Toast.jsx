@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import { useExitGhost } from '../hooks/useExitGhost';
 
 export default function Toast({ type, message, onClose, onUndo }) {
+  const ghostRef = useExitGhost();
   const [progress, setProgress] = useState(100);
 
   useEffect(() => {
@@ -15,7 +17,7 @@ export default function Toast({ type, message, onClose, onUndo }) {
   const textColor = (type === 'success' || type === 'error' || type === 'warning') ? '#fff' : '#0f172a';
   
   return (
-    <div style={{
+    <div className="toast-box" role="status" ref={ghostRef} style={{
       position: 'fixed', top: 24, right: 24, zIndex: 9999,
       background: bgColor, color: textColor,
       padding: '16px 24px', borderRadius: 8,

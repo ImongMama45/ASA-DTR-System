@@ -6,12 +6,12 @@ import Login from './pages/Login';
 
 const queryClient = new QueryClient();
 import Dashboard from './pages/Dashboard';
+import { Loading, Skel, SkelLines } from './components/Skeleton';
 import MemberDashboard from './pages/MemberDashboard';
-import Employees from './pages/Employees';
+import People from './pages/People';
 import Generator from './pages/Generator';
 import Review from './pages/Review';
 import FundTracker from './pages/FundTracker';
-import UserManagement from './pages/UserManagement';
 import UserSettings from './pages/Settings';
 import SystemSettings from './pages/SystemSettings';
 import LiveAttendance from './pages/LiveAttendance';
@@ -21,20 +21,21 @@ import ConfirmModal from './components/ConfirmModal';
 import { useSync } from './hooks/useSync';
 import { useOfflineScanSync } from './hooks/useOfflineScanSync';
 import Toast from './components/Toast';
-import { LayoutDashboard, Home, Users, Settings as SettingsIcon, Printer, Wallet, ShieldAlert, GraduationCap, UserCircle, Menu, X, ChevronRight, Activity, Camera, LogOut, Wifi, WifiOff, HardDrive } from 'lucide-react';
+import { LayoutDashboard, Home, Users, Settings as SettingsIcon, Printer, Wallet, GraduationCap, UserCircle, Menu, X, ChevronRight, Activity, Camera, LogOut, Wifi, WifiOff, HardDrive } from 'lucide-react';
 import './App.css';
 
 const PAGE_LABELS = {
   dashboard: 'Dashboard',
   'my-dashboard': 'My Dashboard',
-  employees: 'Employees',
+  employees: 'Employees & Accounts',
   generator: 'Generate DTR',
   review: 'Review & Export',
   funds: 'Fund Tracker',
-  users: 'User Management',
+  users: 'Employees & Accounts',
   settings: 'User Settings',
   'live-attendance': 'Live Attendance',
-  'data-management': 'Data & Storage Management',
+  'system-settings': 'System Settings',
+  'data-management': 'Data & Storage',
 };
 
 // ─── Inner app — only rendered when authenticated ─────────────────────────────
@@ -65,12 +66,7 @@ function AuthenticatedApp() {
     },
 
     { type: 'header', label: 'EMPLOYEES' },
-    { id: 'employees', label: 'Employees', icon: <Users size={18} /> },
-    ...(canViewUsers
-      ? [
-        { id: 'users', label: 'User Management', icon: <ShieldAlert size={18} /> },
-      ]
-      : []),
+    { id: 'employees', label: canViewUsers ? 'Employees & Accounts' : 'Employees', icon: <Users size={18} /> },
 
     { type: 'header', label: 'FINANCE' },
     { id: 'funds', label: 'SA Fund', icon: <Wallet size={18} /> },
@@ -87,9 +83,8 @@ function AuthenticatedApp() {
       ? [{ id: 'system-settings', label: 'System Settings', icon: <SettingsIcon size={18} /> }]
       : []),
 
-    { type: 'header', label: 'DATA' },
     ...(canManageStorage
-      ? [{ id: 'data-management', label: 'Data & Storage', icon: <HardDrive size={18} /> }]
+      ? [{ type: 'header', label: 'DATA' }, { id: 'data-management', label: 'Data & Storage', icon: <HardDrive size={18} /> }]
       : []),
   ];
 
@@ -251,7 +246,7 @@ function AuthenticatedApp() {
             return (
               <button
                 key={n.id}
-                className={`sidebar-nav-item ${page === n.id ? 'active' : ''}`}
+                className={`sidebar-nav-item ${page === n.id || (n.id === 'employees' && page === 'users') ? 'active' : ''}`}
                 onClick={() => navigate(n.fallbackId || n.id)}
               >
                 <span className="sidebar-nav-icon">{n.icon}</span>
@@ -259,6 +254,7 @@ function AuthenticatedApp() {
               </button>
             );
           })}
+          {!settings && isOnline && [0, 1, 2].map(i => <Skel key={i} dark w={`${70 - i * 12}%`} h={12} style={{ margin: '16px 12px' }} />)}
         </nav>
 
         {/* User card at bottom */}
@@ -288,13 +284,13 @@ function AuthenticatedApp() {
   return (
     <div className="app-shell">
       {/* Desktop sidebar — always visible on wide screens */}
-      <SidebarContent mobile={false} />
+      <Sidebar mobile={false} render={SidebarContent} />
 
       {/* Mobile: dim overlay + slide-in drawer */}
       {sidebarOpen && (
         <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
       )}
-      {sidebarOpen && <SidebarContent mobile={true} />}
+      {sidebarOpen && <Sidebar mobile={true} render={SidebarContent} />}
 
       {/* Right-hand panel: topbar + scrollable content */}
       <div className="app-body">
@@ -303,7 +299,7 @@ function AuthenticatedApp() {
             <button className="hamburger-btn" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
               <Menu size={20} />
             </button>
-            <div className="topbar-page-title">{PAGE_LABELS[page] || 'DTR System'}</div>
+            <div className="topbar-page-title" key={page}>{(page === 'employees' && !canViewUsers) ? 'Employees' : PAGE_LABELS[page] || 'DTR System'}</div>
           </div>
           <div className="topbar-right">
             {canScanAttendance && (
@@ -336,15 +332,21 @@ function AuthenticatedApp() {
         </header>
 
         <main className="app-main">
+          {/* Permissions arrive with the settings; until then these pages would be blank */}
+          {!settings && isOnline && ['generator', 'review', 'system-settings', 'data-management'].includes(page) && (
+            <div className="db">
+              <Loading label="Loading" className="db-hero" style={{ display: 'block' }}><Skel dark w={190} h={20} /><Skel dark w={260} h={12} style={{ marginTop: 10 }} /></Loading>
+              <section className="db-card"><SkelLines rows={6} /></section>
+            </div>
+          )}
           {page === 'dashboard' && isOfficer && <Dashboard isOnline={isOnline} setPage={setPage} />}
           {page === 'my-dashboard' && <MemberDashboard isOnline={isOnline} />}
-          {page === 'employees' && <Employees isOnline={isOnline} />}
+          {(page === 'employees' || (page === 'users' && canViewUsers)) && <People isOnline={isOnline} initialTab={page === 'users' ? 'accounts' : 'records'} />}
           {page === 'generator' && canCreateDTR && <Generator isOnline={isOnline} onDone={() => setPage('review')} />}
           {page === 'review' && canCreateDTR && <Review isOnline={isOnline} />}
           {page === 'funds' && <FundTracker isOnline={isOnline} />}
           {page === 'settings' && <UserSettings />}
           {page === 'system-settings' && isSuperAdmin && <SystemSettings />}
-          {page === 'users' && canViewUsers && <UserManagement isOnline={isOnline} />}
           {page === 'live-attendance' && <LiveAttendance />}
           {page === 'data-management' && canManageStorage && <DataManagement isOnline={isOnline} />}
         </main>
@@ -384,6 +386,12 @@ function AuthenticatedApp() {
 }
 
 // ─── Root — shows Login until authenticated ───────────────────────────────────
+/* The sidebar body needs App's state but must keep its identity between renders,
+   otherwise it is rebuilt each time and nothing in it can animate. */
+function Sidebar({ mobile, render }) {
+  return render({ mobile });
+}
+
 function AppInner() {
   const { user, loading } = useAuth();
 

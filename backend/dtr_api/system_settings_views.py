@@ -2,6 +2,7 @@ import time
 import cloudinary
 import cloudinary.uploader
 
+from django.core.exceptions import ValidationError
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -149,10 +150,27 @@ def _patch_settings(request):
         'logo_left_url', 'logo_left_public_id', 'logo_right_url', 'logo_right_public_id',
         'verifier_name', 'verifier_position',
     }
+    TYPED_FIELDS = {
+        'late_threshold_am': 'Morning late time',
+        'late_threshold_pm': 'Afternoon late time',
+        'default_daily_target_hours': 'Daily target hours',
+        'generator_fix_hours_min': 'Minimum fix hours',
+        'generator_fix_hours_max': 'Maximum fix hours',
+    }
     update_fields = ['role_capabilities'] if new_caps is not None else []
     for field in ALLOWED_FIELDS:
         if field in data:
-            setattr(s, field, data[field])
+            value = data[field]
+            if field in TYPED_FIELDS:
+                # Turns "08:15" into a real time and rejects blanks and bad values
+                try:
+                    value = SystemSettings._meta.get_field(field).clean(value, s)
+                except ValidationError as e:
+                    return Response(
+                        {'error': f'{TYPED_FIELDS[field]}: {" ".join(e.messages)}'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+            setattr(s, field, value)
             update_fields.append(field)
 
     if not update_fields:
