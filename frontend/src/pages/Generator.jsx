@@ -13,6 +13,7 @@ import { useEmployees } from '../hooks/useEmployees';
 import { Avatar, PageHero } from '../components/PageKit';
 import { SkelPeople } from '../components/Skeleton';
 import { todayLocal } from '../utils/people';
+import { addedDay, checkDay, fixDay, hoursText } from '../utils/dutyTimes';
 import './Pages.css';
 
 export default function Generator({ onDone, isOnline }) {
@@ -69,12 +70,28 @@ export default function Generator({ onDone, isOnline }) {
   const [alertModal, setAlertModal] = useState({ open: false, title: '', message: '' });
   const [confirmActionModal, setConfirmActionModal] = useState({ open: false, title: '', message: '', onConfirm: null });
 
-  const GRACE_MINUTES = 15;
-  const AM_START = { hour: 8, minute: 0 };
-  const PM_START = { hour: 13, minute: 0 };
-  const OVERTIME_THRESHOLD_MINUTES = 30;
-  const RANDOM_BUFFER_MIN = 1;
-  const RANDOM_BUFFER_MAX = 5;
+  // Hours per day offered for scanned attendance: the default, kept inside the
+  // duty length limits. What is typed on the Hours step always wins.
+  const liveHours = Math.min(settings?.generator_fix_hours_max ?? 4,
+    Math.max(settings?.generator_fix_hours_min ?? 4, settings?.default_daily_target_hours ?? 8));
+
+  // Length of duty in minutes for a day, from the hours set for its week
+  function targetOf(day) {
+    const wk = getWeekIndex(new Date(config.year, config.month - 1, day), weeks);
+    return Math.round((weekHours[wk] || 0) * 60);
+  }
+  function needsFix(emp, row) {
+    if (row.status === 'weekend' || row.status === 'holiday' || row.carryover || absentDays[emp.id]?.has(row.day)) return false;
+    return checkDay(row, emp.duty, targetOf(row.day)).any;
+  }
+  // Changes the rows of the employee now on screen
+  function updateRows(change) {
+    setLiveDTRs(list => list.map((d, i) => (i === cleanupEmpIdx ? { ...d, rows: d.rows.map(change) } : d)));
+  }
+  function fixAll() {
+    const { emp } = liveDTRs[cleanupEmpIdx];
+    updateRows(row => (needsFix(emp, row) ? fixDay(row, emp.duty, targetOf(row.day)) : row));
+  }
 
   // Only active employees should be selectable for DTR generation
   const activeEmployees = allEmployees
@@ -244,7 +261,7 @@ export default function Generator({ onDone, isOnline }) {
     const dates = getDatesInCutoff(config.year, config.month, config.cutoff);
     const ws = getWeeks(dates);
     setWeeks(ws);
-    setWeekHours(ws.map(() => 8));
+    setWeekHours(ws.map(() => liveHours));
 
     const start = cutoff === 1 ? 1 : 16;
     const endDay = cutoff === 1 ? 15 : daysInMonth(year, month);
@@ -495,15 +512,9 @@ export default function Generator({ onDone, isOnline }) {
           return { ...row, status: 'absent', arrival: '', departure: '', pmArrival: '', pmDeparture: '' };
         }
         if (empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture && row.status !== 'weekend' && row.status !== 'holiday' && !row.carryover) {
-          const date = new Date(year, month - 1, row.day);
-          const wkIdx = getWeekIndex(date, weeks);
-          const wkHrs = weekHours[wkIdx] || 0;
-          const seed = dtr.emp.id * 97 + row.day * 37 + month * 13;
-          const hoursForThisDay = wkHrs > 0 ? wkHrs + (seed % 31) / 60 : 0;
-          if (hoursForThisDay > 0) {
-            const times = generateTime(dtr.emp.duty, hoursForThisDay, seed);
-            return { ...row, ...times, status: 'present' };
-          }
+          const target = targetOf(row.day);
+          const seed = dtr.emp.id * 97 + row.day * 37 + month * 13; // same as the preview
+          if (target > 0) return { ...row, ...addedDay(dtr.emp.duty, target, seed), status: 'present' };
         }
         return row;
       });
@@ -779,184 +790,10 @@ export default function Generator({ onDone, isOnline }) {
               <span className={`badge badge-${liveDTRs[cleanupEmpIdx].emp.duty.toLowerCase()}`}>{liveDTRs[cleanupEmpIdx].emp.duty} duty</span>
             </div>
             <div>
-              {(() => {
-                const hasAnyAnomaly = liveDTRs[cleanupEmpIdx].rows.some(row => {
-                  if (row.status === 'weekend' || row.status === 'holiday' || row.carryover) return false;
-                  const empBonus = bonusDays[liveDTRs[cleanupEmpIdx].emp.id] || new Set();
-                  const isBonus = empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture;
-                  if (isBonus) return false;
-
-                  const emp = liveDTRs[cleanupEmpIdx].emp;
-                  const date = new Date(config.year, config.month - 1, row.day);
-                  const wkIdx = getWeekIndex(date, weeks);
-                  const dailyTarget = (weekHours[wkIdx] || 0) * 60;
-
-                  const parseHM = (timeStr, isPM) => {
-                    if (!timeStr) return null;
-                    let [h, m] = timeStr.split(':').map(Number);
-                    if (isPM && h >= 1 && h <= 11) h += 12;
-                    if (!isPM && h === 12) h = 0;
-                    return { h, m, total: h * 60 + m };
-                  };
-                  const rawAmIn = parseHM(row.arrival, false), rawAmOut = parseHM(row.departure, false);
-                  const rawPmIn = parseHM(row.pmArrival, true), rawPmOut = parseHM(row.pmDeparture, true);
-
-                  const isWrongShift = Boolean(row.dutyMismatch ||
-                    (emp.duty === 'AM' && (rawPmIn || rawPmOut)) ||
-                    (emp.duty === 'PM' && (rawAmIn || rawAmOut)));
-
-                  let isLate = false, isUndertime = false, isOvertime = false, duration = 0;
-                  if (!isWrongShift) {
-                    if (emp.duty === 'AM') {
-                      if (rawAmIn) isLate = rawAmIn.total > (AM_START.hour * 60 + AM_START.minute + GRACE_MINUTES);
-                      if (rawAmIn && rawAmOut) duration = rawAmOut.total - rawAmIn.total;
-                    } else {
-                      if (rawPmIn) isLate = rawPmIn.total > (PM_START.hour * 60 + PM_START.minute + GRACE_MINUTES);
-                      if (rawPmIn && rawPmOut) duration = rawPmOut.total - rawPmIn.total;
-                    }
-                  } else {
-                    if (emp.duty === 'AM' && rawPmIn && rawPmOut) duration = rawPmOut.total - rawPmIn.total;
-                    if (emp.duty === 'PM' && rawAmIn && rawAmOut) duration = rawAmOut.total - rawAmIn.total;
-                  }
-
-                  const hasLogs = rawAmIn || rawAmOut || rawPmIn || rawPmOut;
-                  if (hasLogs && dailyTarget > 0) {
-                    if (duration < dailyTarget - 2) isUndertime = true;
-                    if (duration > dailyTarget + OVERTIME_THRESHOLD_MINUTES) isOvertime = true;
-                  }
-                  return isWrongShift || isLate || isUndertime || isOvertime;
-                });
-                return (
-                  <button
-                    className="btn btn-sm btn-primary"
-                    disabled={!hasAnyAnomaly}
-                    onClick={() => {
-                      const newDTRs = [...liveDTRs];
-                      liveDTRs[cleanupEmpIdx].rows.forEach((row, rIdx) => {
-                        if (row.status === 'weekend' || row.status === 'holiday' || row.carryover) return;
-                        // Skip bonus day preview rows — they're already filled, not anomalous
-                        const empBonus = bonusDays[liveDTRs[cleanupEmpIdx].emp.id] || new Set();
-                        const isBonus = empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture;
-                        if (isBonus) return;
-
-                        const emp = newDTRs[cleanupEmpIdx].emp;
-                        const date = new Date(config.year, config.month - 1, row.day);
-                        const wkIdx = getWeekIndex(date, weeks);
-                        const wkHrs = weekHours[wkIdx] || 0;
-                        const dailyTarget = wkHrs * 60;
-
-                        const parseHM = (timeStr, isPM) => {
-                          if (!timeStr) return null;
-                          let [h, m] = timeStr.split(':').map(Number);
-                          if (isPM && h >= 1 && h <= 11) h += 12;
-                          if (!isPM && h === 12) h = 0;
-                          return { h, m, total: h * 60 + m };
-                        };
-                        let amIn = parseHM(row.arrival, false), amOut = parseHM(row.departure, false);
-                        let pmIn = parseHM(row.pmArrival, true), pmOut = parseHM(row.pmDeparture, true);
-
-                        const isWrongShift = Boolean(row.dutyMismatch ||
-                          (emp.duty === 'AM' && (pmIn || pmOut)) ||
-                          (emp.duty === 'PM' && (amIn || amOut)));
-
-                        let isLate = false, isUndertime = false, isOvertime = false, duration = 0;
-                        if (!isWrongShift) {
-                          if (emp.duty === 'AM') {
-                            if (amIn) isLate = amIn.total > (AM_START.hour * 60 + AM_START.minute + GRACE_MINUTES);
-                            if (amIn && amOut) duration = amOut.total - amIn.total;
-                          } else {
-                            if (pmIn) isLate = pmIn.total > (PM_START.hour * 60 + PM_START.minute + GRACE_MINUTES);
-                            if (pmIn && pmOut) duration = pmOut.total - pmIn.total;
-                          }
-                        } else {
-                          if (emp.duty === 'AM' && pmIn && pmOut) duration = pmOut.total - pmIn.total;
-                          if (emp.duty === 'PM' && amIn && amOut) duration = amOut.total - amIn.total;
-                        }
-                        const hasLogs = amIn || amOut || pmIn || pmOut;
-                        if (hasLogs && dailyTarget > 0) {
-                          if (duration < dailyTarget - 2) isUndertime = true;
-                          if (duration > dailyTarget + OVERTIME_THRESHOLD_MINUTES) isOvertime = true;
-                        }
-
-                        if (isWrongShift || isLate || isUndertime || isOvertime) {
-                          const fmt = (tot) => {
-                            if (tot == null) return '';
-                            let h = Math.floor(tot / 60), m = Math.floor(tot % 60);
-                            if (h === 0) h = 12; if (h > 12) h -= 12;
-                            return `${h}:${m.toString().padStart(2, '0')}`;
-                          };
-                          const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-
-                          if (isLate && !isWrongShift) {
-                            const targetStart = emp.duty === 'AM' ? (AM_START.hour * 60 + AM_START.minute) : (PM_START.hour * 60 + PM_START.minute);
-                            const newArr = targetStart + rand(0, GRACE_MINUTES);
-                            if (emp.duty === 'AM') amIn = { total: newArr }; else pmIn = { total: newArr };
-                          }
-
-                          let curDuration = 0;
-                          if (emp.duty === 'AM' && !isWrongShift && amIn && amOut) curDuration = amOut.total - amIn.total;
-                          else if (emp.duty === 'PM' && !isWrongShift && pmIn && pmOut) curDuration = pmOut.total - pmIn.total;
-                          else if (isWrongShift && emp.duty === 'AM' && pmIn && pmOut) curDuration = pmOut.total - pmIn.total;
-                          else if (isWrongShift && emp.duty === 'PM' && amIn && amOut) curDuration = amOut.total - amIn.total;
-
-                          if (isUndertime || isOvertime) {
-                            if (isUndertime) {
-                              const add = (dailyTarget - curDuration) + rand(RANDOM_BUFFER_MIN, RANDOM_BUFFER_MAX);
-                              if (emp.duty === 'AM' && !isWrongShift) {
-                                if (amOut) amOut.total += add;
-                                else amOut = { total: (amIn ? amIn.total : AM_START.hour * 60 + AM_START.minute) + add };
-                              } else if (emp.duty === 'PM' && !isWrongShift) {
-                                if (pmOut) pmOut.total += add;
-                                else pmOut = { total: (pmIn ? pmIn.total : PM_START.hour * 60 + PM_START.minute) + add };
-                              }
-                              curDuration += add;
-                            } else {
-                              const sub = (curDuration - dailyTarget) - rand(RANDOM_BUFFER_MIN, RANDOM_BUFFER_MAX);
-                              if (emp.duty === 'AM' && !isWrongShift && amOut) amOut.total -= sub;
-                              else if (emp.duty === 'PM' && !isWrongShift && pmOut) pmOut.total -= sub;
-                              else if (isWrongShift && emp.duty === 'AM' && pmOut) pmOut.total -= sub;
-                              else if (isWrongShift && emp.duty === 'PM' && amOut) amOut.total -= sub;
-                              curDuration -= sub;
-                            }
-                          }
-
-                          if (isWrongShift) {
-                            if (emp.duty === 'AM') {
-                              amIn = { total: AM_START.hour * 60 + AM_START.minute }; amOut = { total: amIn.total + curDuration };
-                              pmIn = null; pmOut = null;
-                            } else {
-                              pmIn = { total: PM_START.hour * 60 + PM_START.minute }; pmOut = { total: pmIn.total + curDuration };
-                              amIn = null; amOut = null;
-                            }
-                          }
-
-                          const minMins = (settings?.generator_fix_hours_min ?? 4) * 60;
-                          const maxMins = (settings?.generator_fix_hours_max ?? 4) * 60;
-                          if (curDuration < minMins) {
-                            const add = minMins - curDuration;
-                            if (emp.duty === 'AM' && amOut) amOut.total += add;
-                            else if (emp.duty === 'PM' && pmOut) pmOut.total += add;
-                            curDuration += add;
-                          } else if (curDuration > maxMins) {
-                            const sub = curDuration - maxMins;
-                            if (emp.duty === 'AM' && amOut) amOut.total -= sub;
-                            else if (emp.duty === 'PM' && pmOut) pmOut.total -= sub;
-                            curDuration -= sub;
-                          }
-
-                          newDTRs[cleanupEmpIdx].rows[rIdx].arrival = fmt(amIn?.total);
-                          newDTRs[cleanupEmpIdx].rows[rIdx].departure = fmt(amOut?.total);
-                          newDTRs[cleanupEmpIdx].rows[rIdx].pmArrival = fmt(pmIn?.total);
-                          newDTRs[cleanupEmpIdx].rows[rIdx].pmDeparture = fmt(pmOut?.total);
-                          newDTRs[cleanupEmpIdx].rows[rIdx].dutyMismatch = false;
-                        }
-                      });
-                      setLiveDTRs(newDTRs);
-                    }}>
-                    <Zap size={14} fill="currentColor" /> Fix all
-                  </button>
-                )
-              })()}
+              <button className="btn btn-sm btn-primary" onClick={fixAll}
+                disabled={!liveDTRs[cleanupEmpIdx].rows.some(row => needsFix(liveDTRs[cleanupEmpIdx].emp, row))}>
+                <Zap size={14} fill="currentColor" /> Fix all
+              </button>
               <button className="btn btn-sm btn-outline" onClick={() => { setBonusModalScope('single'); setShowBonusModal(true); }}>
                 <Edit size={14} /> Edit days
               </button>
@@ -1047,7 +884,7 @@ export default function Generator({ onDone, isOnline }) {
             );
           })()}
 
-          <p className="pg-muted">Rows in red need a look. Fix adjusts that day to the target hours. Rows marked Carryover pay back an absence from the previous cutoff.</p>
+          <p className="pg-muted">Rows in red need a look. Fix makes that day as long as the hours you set for its week. Rows marked Carryover pay back an absence from the previous cutoff.</p>
 
           <div className="gen-log">
             <div className="gen-log-row gen-log-head">
@@ -1060,16 +897,13 @@ export default function Generator({ onDone, isOnline }) {
               <div />
             </div>
 
-            {liveDTRs[cleanupEmpIdx].rows.map((row, rIdx) => {
+            {liveDTRs[cleanupEmpIdx].rows.map(row => {
               if (row.status === 'weekend' || row.status === 'holiday') return null;
 
               const dtr = liveDTRs[cleanupEmpIdx];
               const emp = dtr.emp;
 
-              const date = new Date(config.year, config.month - 1, row.day);
-              const wkIdx = getWeekIndex(date, weeks);
-              const wkHrs = weekHours[wkIdx] || 0;
-              const dailyTarget = wkHrs * 60; // in minutes
+              const dailyTarget = targetOf(row.day);
 
               let displayRow = { ...row };
               const seed = emp.id * 97 + row.day * 37 + config.month * 13;
@@ -1080,155 +914,16 @@ export default function Generator({ onDone, isOnline }) {
                 displayRow = { ...displayRow, arrival: '', departure: '', pmArrival: '', pmDeparture: '', status: 'absent', isForcedAbsent: true };
               }
               const isBonus = empBonus.has(row.day) && !row.arrival && !row.departure && !row.pmArrival && !row.pmDeparture && !row.carryover && !isForcedAbsent;
-              if (isBonus && wkHrs > 0) {
-                const hoursForThisDay = wkHrs + (seed % 31) / 60;
-                const times = generateTime(emp.duty, hoursForThisDay, seed);
-                displayRow = { ...displayRow, ...times, isBonusPreview: true, dutyMismatch: false };
+              if (isBonus && dailyTarget > 0) {
+                displayRow = { ...displayRow, ...addedDay(emp.duty, dailyTarget, seed), isBonusPreview: true, dutyMismatch: false };
               }
 
-              const parseHM = (timeStr, isPM) => {
-                if (!timeStr) return null;
-                let [h, m] = timeStr.split(':').map(Number);
-                if (isPM && h >= 1 && h <= 11) h += 12;
-                if (!isPM && h === 12) h = 0;
-                return { h, m, total: h * 60 + m };
-              };
-
-              // Anomaly checks use raw row times, not displayRow, so bonus previews never
-              // falsely trigger anomaly flags (bonus times exist only in displayRow).
-              const rawAmIn = parseHM(isForcedAbsent ? '' : row.arrival, false);
-              const rawAmOut = parseHM(isForcedAbsent ? '' : row.departure, false);
-              const rawPmIn = parseHM(isForcedAbsent ? '' : row.pmArrival, true);
-              const rawPmOut = parseHM(isForcedAbsent ? '' : row.pmDeparture, true);
-
-              // Anomaly checks
-              const isWrongShift = Boolean(row.dutyMismatch ||
-                (emp.duty === 'AM' && (rawPmIn || rawPmOut)) ||
-                (emp.duty === 'PM' && (rawAmIn || rawAmOut)));
-
-              let isLate = false;
-              let isUndertime = false;
-              let isOvertime = false;
-              let duration = 0;
-
-              if (!isWrongShift) {
-                if (emp.duty === 'AM') {
-                  if (rawAmIn) isLate = rawAmIn.total > (AM_START.hour * 60 + AM_START.minute + GRACE_MINUTES);
-                  if (rawAmIn && rawAmOut) duration = rawAmOut.total - rawAmIn.total;
-                } else {
-                  if (rawPmIn) isLate = rawPmIn.total > (PM_START.hour * 60 + PM_START.minute + GRACE_MINUTES);
-                  if (rawPmIn && rawPmOut) duration = rawPmOut.total - rawPmIn.total;
-                }
-              } else {
-                if (emp.duty === 'AM' && rawPmIn && rawPmOut) duration = rawPmOut.total - rawPmIn.total;
-                if (emp.duty === 'PM' && rawAmIn && rawAmOut) duration = rawAmOut.total - rawAmIn.total;
-              }
-
-              const hasLogs = rawAmIn || rawAmOut || rawPmIn || rawPmOut;
-
-              if (hasLogs && dailyTarget > 0) {
-                if (duration < dailyTarget - 2) isUndertime = true;
-                if (duration > dailyTarget + OVERTIME_THRESHOLD_MINUTES) isOvertime = true;
-              }
-
-              const hasAnomaly = isWrongShift || isLate || isUndertime || isOvertime;
-
-              // handleFix works on the actual raw row times (not bonus preview)
-              const handleFix = () => {
-                let curAmIn = rawAmIn;
-                let curAmOut = rawAmOut;
-                let curPmIn = rawPmIn;
-                let curPmOut = rawPmOut;
-
-                const fmt = (tot) => {
-                  if (tot == null) return '';
-                  let h = Math.floor(tot / 60);
-                  const m = Math.floor(tot % 60);
-                  if (h === 0) h = 12;
-                  if (h > 12) h -= 12;
-                  return `${h}:${m.toString().padStart(2, '0')}`;
-                };
-
-                const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-
-                // Step A: Fix Late
-                if (isLate && !isWrongShift) {
-                  const targetStart = emp.duty === 'AM' ? (AM_START.hour * 60 + AM_START.minute) : (PM_START.hour * 60 + PM_START.minute);
-                  const newArr = targetStart + rand(0, GRACE_MINUTES);
-                  if (emp.duty === 'AM') curAmIn = { total: newArr };
-                  else curPmIn = { total: newArr };
-                }
-
-                // Step B: Recompute Duration
-                let curDuration = 0;
-                if (emp.duty === 'AM' && !isWrongShift && curAmIn && curAmOut) curDuration = curAmOut.total - curAmIn.total;
-                else if (emp.duty === 'PM' && !isWrongShift && curPmIn && curPmOut) curDuration = curPmOut.total - curPmIn.total;
-                else if (isWrongShift && emp.duty === 'AM' && curPmIn && curPmOut) curDuration = curPmOut.total - curPmIn.total;
-                else if (isWrongShift && emp.duty === 'PM' && curAmIn && curAmOut) curDuration = curAmOut.total - curAmIn.total;
-
-                // Step C: Fix Undertime / Overtime
-                if (isUndertime || isOvertime) {
-                  if (isUndertime) {
-                    const missing = dailyTarget - curDuration;
-                    // Add enough to clear the undertime threshold (-2 min), safely add 0 to MAX
-                    const add = missing + Math.floor(Math.random() * (RANDOM_BUFFER_MAX + 1));
-                    if (emp.duty === 'AM' && !isWrongShift) {
-                      if (curAmOut) curAmOut.total += add;
-                      else curAmOut = { total: (curAmIn ? curAmIn.total : AM_START.hour * 60 + AM_START.minute) + add };
-                    } else if (emp.duty === 'PM' && !isWrongShift) {
-                      if (curPmOut) curPmOut.total += add;
-                      else curPmOut = { total: (curPmIn ? curPmIn.total : PM_START.hour * 60 + PM_START.minute) + add };
-                    }
-                    curDuration += add;
-                  } else {
-                    const excess = curDuration - dailyTarget;
-                    // Subtract enough to clear the overtime threshold
-                    const minSub = Math.max(0, excess - OVERTIME_THRESHOLD_MINUTES);
-                    const sub = minSub + Math.floor(Math.random() * (RANDOM_BUFFER_MAX + 1));
-                    if (emp.duty === 'AM' && !isWrongShift && curAmOut) curAmOut.total -= sub;
-                    else if (emp.duty === 'PM' && !isWrongShift && curPmOut) curPmOut.total -= sub;
-                    curDuration -= sub;
-                  }
-                }
-
-                // Step D: Fix Wrong Shift
-                if (isWrongShift) {
-                  if (emp.duty === 'AM') {
-                    curAmIn = { total: AM_START.hour * 60 + AM_START.minute };
-                    curAmOut = { total: curAmIn.total + curDuration };
-                    curPmIn = null;
-                    curPmOut = null;
-                  } else {
-                    curPmIn = { total: PM_START.hour * 60 + PM_START.minute };
-                    curPmOut = { total: curPmIn.total + curDuration };
-                    curAmIn = null;
-                    curAmOut = null;
-                  }
-                }
-
-                const minMins = (settings?.generator_fix_hours_min ?? 4) * 60;
-                const maxMins = (settings?.generator_fix_hours_max ?? 4) * 60;
-                if (curDuration < minMins) {
-                  const add = minMins - curDuration;
-                  if (emp.duty === 'AM' && curAmOut) curAmOut.total += add;
-                  else if (emp.duty === 'PM' && curPmOut) curPmOut.total += add;
-                  curDuration += add;
-                } else if (curDuration > maxMins) {
-                  const sub = curDuration - maxMins;
-                  if (emp.duty === 'AM' && curAmOut) curAmOut.total -= sub;
-                  else if (emp.duty === 'PM' && curPmOut) curPmOut.total -= sub;
-                  curDuration -= sub;
-                }
-
-                // Apply updates
-                const newDTRs = [...liveDTRs];
-                newDTRs[cleanupEmpIdx].rows[rIdx].arrival = fmt(curAmIn?.total);
-                newDTRs[cleanupEmpIdx].rows[rIdx].departure = fmt(curAmOut?.total);
-                newDTRs[cleanupEmpIdx].rows[rIdx].pmArrival = fmt(curPmIn?.total);
-                newDTRs[cleanupEmpIdx].rows[rIdx].pmDeparture = fmt(curPmOut?.total);
-                newDTRs[cleanupEmpIdx].rows[rIdx].dutyMismatch = false;
-                setLiveDTRs(newDTRs);
-              };
+              // Checked on the scanned times, so added days never raise a warning.
+              const check = isForcedAbsent ? {} : checkDay(row, emp.duty, dailyTarget);
+              const { wrongShift: isWrongShift, late: isLate, undertime: isUndertime, overtime: isOvertime } = check;
+              const hasAnomaly = check.any;
+              const lengthNote = `${hoursText(check.worked)} of ${hoursText(dailyTarget)}`;
+              const handleFix = () => updateRows(r => (r.day === row.day ? fixDay(r, emp.duty, dailyTarget) : r));
 
               const handleRemoveCarryover = () => {
                 const empId = emp.id;
@@ -1250,7 +945,7 @@ export default function Generator({ onDone, isOnline }) {
 
               return (
                 <div key={row.day} className={`gen-log-row ${row.carryover ? 'carry' : hasAnomaly ? 'bad' : displayRow.isBonusPreview ? 'bonus' : ''}`}>
-                  <div><strong>{row.day}</strong> <span className="pg-sub">{DAY_NAMES[date.getDay()]}</span></div>
+                  <div><strong>{row.day}</strong> <span className="pg-sub">{DAY_NAMES[row.dow]}</span></div>
                   <div>{displayRow.arrival || <span className="pg-sub">–</span>}</div>
                   <div>{displayRow.departure || <span className="pg-sub">–</span>}</div>
                   <div>{displayRow.pmArrival || <span className="pg-sub">–</span>}</div>
@@ -1260,8 +955,8 @@ export default function Generator({ onDone, isOnline }) {
                     {row.carryover && <span className="badge" style={{ background: '#fff0cc', color: '#75510a' }}>Carryover</span>}
                     {isWrongShift && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Wrong shift</span>}
                     {isLate && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-error">Late</span>}
-                    {isUndertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Undertime</span>}
-                    {isOvertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Overtime</span>}
+                    {isUndertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Undertime, {lengthNote}</span>}
+                    {isOvertime && !displayRow.isBonusPreview && !row.carryover && <span className="badge badge-warning">Overtime, {lengthNote}</span>}
                   </div>
                   <div>
                     {hasAnomaly && !row.carryover && !displayRow.isBonusPreview && (
