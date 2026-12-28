@@ -343,12 +343,12 @@ function GeneratorTab({ settings, onSave, onDirty }) {
       <Problem text={s.error} />
       <section className="pg-section">
         <h3>Hours per day</h3>
-        <p className="pg-muted">Filled in for each week when you generate simulated DTRs. You can still change it there.</p>
+        <p className="pg-muted">Filled in for each week when you generate DTRs. You can still change it there.</p>
         <div className="form-grid"><HoursField label="Target hours a day" value={target} onChange={change(setTarget)} max={24} step={1} /></div>
       </section>
       <section className="pg-section">
-        <h3>Limits for Fix</h3>
-        <p className="pg-muted">When you use Fix or Fix all on scanned times, the duty length stays between these.</p>
+        <h3>Duty length for scanned attendance</h3>
+        <p className="pg-muted">The hours a day offered when you generate from attendance logs stay between these. You can still change each week there, and Fix always follows the hours you set for the week.</p>
         <div className="form-grid">
           <HoursField label="Shortest duty (hours)" value={fixMin} onChange={change(setFixMin)} max={12} />
           <HoursField label="Longest duty (hours)" value={fixMax} onChange={change(setFixMax)} max={12} />
@@ -374,6 +374,7 @@ export default function SystemSettings() {
   const [settings, setSettings] = useState(null);
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [nextTab, setNextTab] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -389,17 +390,21 @@ export default function SystemSettings() {
   useEffect(() => { if (isSuperAdmin) loadSettings(); }, [isSuperAdmin, loadSettings]);
 
   async function handleSave(patch) {
-    const res = await authFetch(`${API_BASE}/system-settings/`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `The settings could not be saved (HTTP ${res.status}).`);
-    setSettings(data);
+    // The fields are locked meanwhile: an edit made mid-save would be lost
+    setSaving(true);
+    try {
+      const res = await authFetch(`${API_BASE}/system-settings/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `The settings could not be saved (HTTP ${res.status}).`);
+      setSettings(data);
+    } finally { setSaving(false); }
     setToast({ message: 'Settings saved.', key: Date.now() });
-    // Other pages read these settings from the auth context
-    await refreshAuth();
+    // Other pages read these settings from the auth context; no need to wait for it
+    refreshAuth();
   }
 
   function go(id) { setDirty(false); setNextTab(null); setTab(id); }
@@ -432,13 +437,13 @@ export default function SystemSettings() {
               {[0, 1, 2].map(i => <div key={i} style={{ marginBottom: 20 }}><Skel w={120} h={12} /><Skel h={40} r={8} style={{ marginTop: 8, maxWidth: 420 }} /></div>)}
             </Loading>
           ) : (
-            <>
+            <fieldset disabled={saving} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
               {tab === 'branding' && <BrandingTab {...props} onRefresh={loadSettings} />}
               {tab === 'organization' && <OrganizationTab {...props} />}
               {tab === 'roles' && <RolesTab {...props} />}
               {tab === 'attendance' && <AttendanceTab {...props} />}
               {tab === 'generator' && <GeneratorTab {...props} />}
-            </>
+            </fieldset>
           )}
         </div>
       </div>

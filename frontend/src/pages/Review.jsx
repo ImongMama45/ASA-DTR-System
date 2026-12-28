@@ -4,9 +4,8 @@ import { getAllBatches, updateBatch, seedBatches } from '../db';
 import { useAuth } from '../contexts/AuthContext';
 import DTRPagePreview from '../components/DTRPagePreview';
 import { exportToDocx } from '../utils/exportDocx';
-import { exportToPdfDirect } from '../utils/exportPdf';
 import { describeApiError, fetchBatches, isNetworkError, updateServerBatch } from '../hooks/useSync';
-import { FileText, FileType2, Loader2, Save } from 'lucide-react';
+import { FileText, FileType2, Loader2, Printer, Save } from 'lucide-react';
 import ConfirmModal from '../components/ConfirmModal';
 import Toast from '../components/Toast';
 import { PageHero } from '../components/PageKit';
@@ -20,6 +19,10 @@ export default function Review({ isOnline }) {
   const [batch, setBatch] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [zoom, setZoom] = useState(null); // shared by every sheet; null = fit
+
+  // The PDF writer is large: load it here in the background, which also keeps it for offline use.
+  useEffect(() => { import('../utils/exportPdf').catch(() => {}); }, []);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [pendingId, setPendingId] = useState(null); // batch picked while edits are unsaved
@@ -106,11 +109,12 @@ export default function Review({ isOnline }) {
     }
   }
 
-  async function doExportPdf(singleIndex = null) {
+  async function doExportPdf() {
     if (!batch) return;
     setExportingPdf(true);
     try {
-      await exportToPdfDirect(batch, singleIndex);
+      const { exportToPdf } = await import('../utils/exportPdf');
+      exportToPdf(batch, settings);
     } catch (e) {
       notify(`The PDF could not be created: ${e.message}`, 'error');
     } finally {
@@ -152,6 +156,7 @@ export default function Review({ isOnline }) {
               <button type="button" className="btn btn-outline" onClick={() => doExportPdf()} disabled={exportingPdf}>
                 {exportingPdf ? <Loader2 size={16} className="spin" /> : <FileType2 size={16} />} {exportingPdf ? 'Creating PDF…' : 'PDF'}
               </button>
+              <button type="button" className="btn btn-outline" onClick={() => window.print()}><Printer size={16} /> Print</button>
               <button type="button" className="btn btn-primary" onClick={doExport} disabled={exporting}>
                 {exporting ? <Loader2 size={16} className="spin" /> : <FileText size={16} />} {exporting ? 'Creating file…' : 'Word'}
               </button>
@@ -166,13 +171,13 @@ export default function Review({ isOnline }) {
           {people.map((empData, ei) => {
             const hidden = q && !empData.emp.name.toLowerCase().includes(q);
             return (
-              <div className="review-emp-block" key={ei} style={hidden ? { display: 'none' } : undefined}>
+              <div className={`review-emp-block${hidden ? ' is-filtered' : ''}`} key={ei}>
                 <div className="review-emp-header">
                   {empData.emp.name}
                   <span className={`badge badge-${empData.emp.duty.toLowerCase()}`}>{empData.emp.duty} duty</span>
                 </div>
                 <div className="dtr-print-area">
-                  <DTRPagePreview empData={empData} batch={batch} editable onChange={d => handleEmpChange(ei, d)} settings={settings} />
+                  <DTRPagePreview empData={empData} batch={batch} onChange={d => handleEmpChange(ei, d)} settings={settings} zoom={zoom} onZoom={setZoom} />
                 </div>
               </div>
             );

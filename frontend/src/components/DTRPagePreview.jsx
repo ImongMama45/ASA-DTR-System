@@ -1,91 +1,77 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
-import DTRStrip from './DTRStrip';
-import { ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { drawStrip, FONT, PAGE, STRIPS } from '../utils/dtrLayout';
+
+const ANCHOR = { left: 'start', center: 'middle', right: 'end' };
+const FIELD_NAME = { arrival: 'AM in', departure: 'AM out', pmArrival: 'PM in', pmDeparture: 'PM out' };
+const MIN = 0.3;
+const MAX = 2;
 
 /**
- * Google Docs–style document viewer for a single employee's DTR page.
- * Renders the three strips on a fixed-size landscape-letter paper canvas
- * (1056px × 816px — sourced from DOCX <w:pgSz w="15840" h="12240"/>) and
- * scales it to fit the viewport via CSS transform.
- *
- * Sizing reconciliation (all from the real DOCX):
- *   Strip width  : 4560 DXA = 3.167in = 304px @ 96dpi
- *   Column gap   : 720 DXA  = 0.5in   = 48px
- *   Page margin  : 360 DXA  = 0.25in  = 24px
- *   Content width: 304×3 + 48×2 = 1008px  ✓ (inside 1056 − 2×24 = 1008)
+ * One employee's DTR on a sheet of fixed size. Zoom only changes how large the
+ * sheet is shown, never its layout. zoom = null fits the sheet to the space,
+ * up to its real size.
  */
-export default function DTRPagePreview({ empData, batch, editable, onChange, settings }) {
-  const [zoom, setZoom] = useState(1);
-  const containerRef = useRef(null);
+function DTRPagePreview({ empData, batch, onChange, settings, zoom, onZoom }) {
+  const id = useId();
+  const box = useRef(null);
+  const [room, setRoom] = useState(PAGE.w);
+  const { texts, lines, cells } = useMemo(() => drawStrip(empData, batch, settings), [empData, batch, settings]);
 
-  const PAGE_W = 1056;
-  const PAGE_H = 816;
-
-  // Compute "fit width" zoom
-  const fitWidth = useCallback(() => {
-    if (containerRef.current) {
-      const containerW = containerRef.current.offsetWidth - 40; // 20px padding each side
-      setZoom(Math.min(Math.max(containerW / PAGE_W, 0.3), 2.0));
-    }
+  useLayoutEffect(() => {
+    const measure = () => { if (box.current?.clientWidth) setRoom(box.current.clientWidth); };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(box.current);
+    return () => watch.disconnect();
   }, []);
 
-  // Auto fit on mount and on resize
-  useEffect(() => {
-    fitWidth();
-    const ro = new ResizeObserver(fitWidth);
-    if (containerRef.current) ro.observe(containerRef.current);
-    return () => ro.disconnect();
-  }, [fitWidth]);
+  const fitted = Math.min(1, Math.max(MIN, (room - 32) / PAGE.w));
+  const scale = zoom ?? fitted;
+  const step = d => onZoom(Math.min(MAX, Math.max(MIN, Math.round((scale + d) * 10) / 10)));
 
-  const adjustZoom = (delta) => {
-    setZoom(z => Math.min(Math.max(+(z + delta).toFixed(1), 0.3), 2.0));
-  };
+  function edit(day, field, value) {
+    const rows = empData.rows.some(r => r.day === day) ? empData.rows : [...empData.rows, { day, status: 'present' }];
+    onChange({ ...empData, rows: rows.map(r => (r.day === day ? { ...r, [field]: value } : r)) });
+  }
 
   return (
-    <div className="dtr-docs-shell" ref={containerRef}>
-      {/* ── Toolbar ──────────────────────────────────────────── */}
+    <div className="dtr-docs-shell">
       <div className="dtr-docs-toolbar">
-        <button
-          className="dtr-zoom-btn"
-          onClick={() => adjustZoom(-0.1)}
-          title="Zoom out"
-          disabled={zoom <= 0.3}
-        >
-          <ZoomOut size={14} />
-        </button>
-        <span className="dtr-zoom-label">{Math.round(zoom * 100)}%</span>
-        <button
-          className="dtr-zoom-btn"
-          onClick={() => adjustZoom(0.1)}
-          title="Zoom in"
-          disabled={zoom >= 2.0}
-        >
-          <ZoomIn size={14} />
-        </button>
+        <button type="button" className="dtr-zoom-btn" onClick={() => step(-0.1)} title="Zoom out" aria-label="Zoom out" disabled={scale <= MIN}><ZoomOut size={14} /></button>
+        <span className="dtr-zoom-label">{Math.round(scale * 100)}%</span>
+        <button type="button" className="dtr-zoom-btn" onClick={() => step(0.1)} title="Zoom in" aria-label="Zoom in" disabled={scale >= MAX}><ZoomIn size={14} /></button>
         <div className="dtr-toolbar-sep" />
-        <button className="dtr-zoom-btn dtr-fit-btn" onClick={fitWidth} title="Fit to width">
-          <Maximize2 size={14} />
-          <span>Fit Width</span>
-        </button>
+        <button type="button" className="dtr-zoom-btn dtr-fit-btn" onClick={() => onZoom(null)}><Maximize2 size={14} /><span>Fit</span></button>
+        <button type="button" className="dtr-zoom-btn dtr-fit-btn" onClick={() => onZoom(1)}>Actual size</button>
       </div>
-
-      {/* ── Scrollable canvas area ────────────────────────────── */}
-      <div
-        className="dtr-docs-canvas"
-        style={{ height: PAGE_H * zoom + 48, minHeight: 200 }}
-      >
-        {/* Paper — fixed 1056×816, scaled by zoom */}
-        <div
-          className="dtr-docs-paper"
-          style={{ transform: `scale(${zoom})`, transformOrigin: 'top center' }}
-        >
-          <div className="dtr-strips-row">
-            <DTRStrip empData={empData} batch={batch} editable={editable} onChange={onChange} settings={settings} />
-            <DTRStrip empData={empData} batch={batch} editable={editable} onChange={onChange} settings={settings} />
-            <DTRStrip empData={empData} batch={batch} editable={editable} onChange={onChange} settings={settings} />
+      <div className="dtr-docs-canvas" ref={box}>
+        <div className="dtr-sheet-space" style={{ width: PAGE.w * scale, height: PAGE.h * scale }}>
+          <div className="dtr-sheet" style={{ transform: `scale(${scale})` }}>
+            <svg width={PAGE.w} height={PAGE.h} viewBox={`0 0 ${PAGE.w} ${PAGE.h}`} role="img" aria-label={`Daily time record of ${empData.emp.name}`}>
+              <g id={id} transform={`translate(${STRIPS[0]} 0)`}>
+                <path d={lines.map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`).join('')} stroke="#000" strokeWidth="1" strokeLinecap="square" fill="none" />
+                {texts.map((t, i) => (
+                  <text key={i} x={t.x} y={t.y} fontFamily={FONT} fontSize={t.size} fontWeight={t.bold ? 700 : 400}
+                    fontStyle={t.italic ? 'italic' : 'normal'} textAnchor={ANCHOR[t.align]}>{t.text}</text>
+                ))}
+              </g>
+              {STRIPS.slice(1).map(x => <use key={x} href={`#${id}`} x={x - STRIPS[0]} />)}
+            </svg>
+            {STRIPS.map((left, copy) => cells.map(c => (
+              <input key={`${copy}-${c.day}-${c.field}`} className="dtr-cell" value={c.value} maxLength={8} autoComplete="off"
+                aria-label={`Day ${c.day}, ${FIELD_NAME[c.field]}`} tabIndex={copy ? -1 : 0}
+                style={{ left: left + c.x, top: c.y, width: c.w, height: c.h }}
+                onChange={e => edit(c.day, c.field, e.target.value)} />
+            )))}
           </div>
         </div>
       </div>
     </div>
   );
 }
+
+// onChange and onZoom are new functions on every render but always do the same
+// thing, so typing in one DTR does not redraw the others.
+export default memo(DTRPagePreview, (a, b) =>
+  a.empData === b.empData && a.batch.id === b.batch.id && a.settings === b.settings && a.zoom === b.zoom);
