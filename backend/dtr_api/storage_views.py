@@ -38,13 +38,10 @@ def _resolve_public_id(stored_id: str, url: str) -> str:
 
 # ── SuperAdmin guard ────────────────────────────────────────────────────────────
 def _require_superadmin(request):
-    """Returns a 403 Response if the user is not a SuperAdmin, else None."""
-    try:
-        role = request.user.profile.role
-    except Exception:
-        role = ''
-    if role != 'SuperAdmin':
-        return Response({'error': 'Forbidden — SuperAdmin only.'}, status=403)
+    """Returns a 403 Response unless the user's role has "Data & Storage Management"."""
+    from .permissions import has_cap, CAP_STORAGE
+    if not has_cap(request, CAP_STORAGE):
+        return Response({'error': 'Your role does not have permission to manage data and storage.'}, status=403)
     return None
 
 

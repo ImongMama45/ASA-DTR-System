@@ -207,7 +207,7 @@ export function AuthProvider({ children }) {
     canManageEmployees: caps.includes('can_manage_employees'),
     canDeleteEmployees: caps.includes('can_access_system_settings'),
     canCreateDTR:       caps.includes('can_create_dtr'),
-    canEditFunds:       caps.includes('can_manage_employees'),
+    canEditFunds:       caps.includes('can_manage_funds'),
     canManageUsers:     caps.includes('can_access_system_settings'),
     canViewUsers:       caps.includes('can_view_users'),
     canScanAttendance:  caps.includes('can_scan_attendance'),

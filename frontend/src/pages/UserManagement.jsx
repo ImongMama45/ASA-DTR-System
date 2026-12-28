@@ -7,6 +7,17 @@ import Toast from '../components/Toast';
 import { formatUserId } from '../utils/dateUtils';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
+const DEFAULT_ROLES = ['Member', 'Secretary', 'Treasurer', 'Auditor', 'PIO', 'Vice President', 'President', 'SuperAdmin'];
+const USERNAME_RE = /^[A-Za-z0-9@.+_-]+$/;
+
+function suggestUsername(name) {
+  const last = (name || '').split(',')[0];
+  return `sa_${last.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+}
+
+async function readJson(res) {
+  try { return await res.json(); } catch { return {}; }
+}
 
 const ROLE_COLORS = {
   SuperAdmin: { bg: '#fef3c7', color: '#92400e', border: '#fde68a' },
@@ -33,7 +44,7 @@ export default function UserManagement({ isOnline }) {
   const [activeFilter, setActiveFilter] = useState('active');
 
   // Modal state
-  const [modal, setModal] = useState(null); // 'set-password' | 'set-role' | 'create-user'
+  const [modal, setModal] = useState(null); // 'set-password' | 'set-role' | 'create-user' | 'toggle-active'
   const [targetUser, setTargetUser] = useState(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -45,6 +56,12 @@ export default function UserManagement({ isOnline }) {
 
   // Create-user form
   const [createForm, setCreateForm] = useState({ username: '', password: '', role: 'Member', employee_id: '' });
+  const [showCreatePw, setShowCreatePw] = useState(false);
+  const [created, setCreated] = useState(false);
+
+  // Roles come from System Settings; a President may not hand out SuperAdmin.
+  const roleOptions = (settings?.available_roles?.length ? settings.available_roles : DEFAULT_ROLES.map(name => ({ name })))
+    .filter(r => isSuperAdmin || r.name !== 'SuperAdmin');
 
   useEffect(() => { load(); }, [isOnline]);
 
@@ -53,23 +70,27 @@ export default function UserManagement({ isOnline }) {
     try {
       // Fetch users from server
       const res = await authFetch(`${API_BASE}/auth/users/`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setUsers(await res.json());
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setUsers(Array.isArray(data) ? data : []);
       // Also sync employees so we can show unlinked ones
       if (isOnline) {
         try { const list = await fetchEmployees(); await seedEmployees(list); } catch { }
       }
       setEmployees(await getAllEmployees());
     } catch (e) {
-      setError('Failed to load users. ' + e.message);
+      setError(isOnline ? `Could not load users: ${e.message}` : 'You are offline. User accounts can only be managed while online.');
     } finally {
       setLoading(false);
     }
   }
 
-  // Employees that have no linked user account yet
+  // Active employees that have no linked user account yet (archived people
+  // cannot get an account; the server refuses it).
   const linkedEmpIds = new Set(users.map(u => u.employee_id).filter(Boolean));
-  const unlinkedEmployees = employees.filter(e => !linkedEmpIds.has(e.id));
+  const unlinkedEmployees = employees
+    .filter(e => e.is_active !== false && !linkedEmpIds.has(e.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   function openModal(type, u) {
     setTargetUser(u); setModal(type);
@@ -78,14 +99,18 @@ export default function UserManagement({ isOnline }) {
   }
   function openCreateUser(emp = null) {
     setCreateForm({
-      username: emp ? `sa_${emp.name.split(',')[0].toLowerCase().replace(/\s+/g, '')}` : '',
+      username: emp ? suggestUsername(emp.name) : '',
       password: '',
       role: 'Member',
-      employee_id: emp?.id || '',
+      employee_id: emp?.id ? String(emp.id) : '',
     });
+    setShowCreatePw(false); setCreated(false);
     setModal('create-user'); setModalMsg(null);
   }
-  function closeModal() { setModal(null); setTargetUser(null); setModalMsg(null); }
+  function closeModal() {
+    if (modalLoading) return;
+    setModal(null); setTargetUser(null); setModalMsg(null);
+  }
 
   async function handleSetPassword() {
     if (newPassword.length < 8) { setModalMsg({ type: 'error', text: 'Password must be at least 8 characters.' }); return; }
@@ -96,9 +121,9 @@ export default function UserManagement({ isOnline }) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: newPassword }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed.');
-      closeModal();
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || `Failed (HTTP ${res.status}).`);
+      setModal(null); setTargetUser(null); setModalMsg(null);
       setToast({ type: 'success', message: `Password ${targetUser.has_usable_password ? 'reset' : 'set'} for ${targetUser.employee_name || targetUser.username}.` });
       await load();
     } catch (e) { setModalMsg({ type: 'error', text: e.message }); }
@@ -106,49 +131,60 @@ export default function UserManagement({ isOnline }) {
   }
 
   async function handleSetRole() {
+    if (newRole === targetUser.role) { setModalMsg({ type: 'error', text: `${targetUser.employee_name || targetUser.username} is already ${newRole}.` }); return; }
     setModalLoading(true);
     try {
       const res = await authFetch(`${API_BASE}/auth/set-role/${targetUser.id}/`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: newRole }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed.');
-      setModalMsg({ type: 'success', text: data.message });
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || `Failed (HTTP ${res.status}).`);
+      setModal(null); setTargetUser(null); setModalMsg(null);
+      setToast({ type: 'success', message: `${targetUser.employee_name || targetUser.username} is now ${newRole}.` });
       await load();
     } catch (e) { setModalMsg({ type: 'error', text: e.message }); }
     finally { setModalLoading(false); }
   }
 
-  async function handleToggleActive(u, activate) {
+  async function handleToggleActive() {
+    const u = targetUser;
+    const activate = !u.is_active;
     setModalLoading(true);
     try {
       const res = await authFetch(`${API_BASE}/auth/toggle-active/${u.id}/`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_active: activate }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed.');
-      await load(); closeModal();
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || `Failed (HTTP ${res.status}).`);
+      setModal(null); setTargetUser(null); setModalMsg(null);
+      setToast({ type: 'success', message: `${u.employee_name || u.username} ${activate ? 'can sign in again' : 'can no longer sign in'}.` });
+      await load();
     } catch (e) { setModalMsg({ type: 'error', text: e.message }); }
     finally { setModalLoading(false); }
   }
 
   async function handleCreateUser() {
+    if (created || modalLoading) return;
     const { username, password, role, employee_id } = createForm;
-    if (!username.trim()) { setModalMsg({ type: 'error', text: 'Username is required.' }); return; }
+    const u = username.trim();
+    if (!u) { setModalMsg({ type: 'error', text: 'Username is required.' }); return; }
+    if (!USERNAME_RE.test(u)) { setModalMsg({ type: 'error', text: 'Username can only use letters, numbers and @ . + - _ (no spaces).' }); return; }
+    if (users.some(x => x.username.toLowerCase() === u.toLowerCase())) { setModalMsg({ type: 'error', text: `Username "${u}" is already taken.` }); return; }
     if (password.length < 8) { setModalMsg({ type: 'error', text: 'Password must be at least 8 characters.' }); return; }
     setModalLoading(true);
     try {
       const res = await authFetch(`${API_BASE}/auth/users/create/`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password, role, employee_id: employee_id || null }),
+        body: JSON.stringify({ username: u, password, role, employee_id: employee_id ? Number(employee_id) : null }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed.');
-      setModalMsg({ type: 'success', text: `User "${data.username}" created successfully!` });
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || `Failed (HTTP ${res.status}).`);
+      setCreated(true);
+      setModalMsg({ type: 'success', text: `Account "${data.username}" created.` });
       await load();
-      setTimeout(closeModal, 1500);
+      setTimeout(() => { setModal(null); setModalMsg(null); setCreated(false); }, 1500);
     } catch (e) { setModalMsg({ type: 'error', text: e.message }); }
     finally { setModalLoading(false); }
   }
@@ -302,7 +338,7 @@ export default function UserManagement({ isOnline }) {
                           {/* Only SuperAdmin can deactivate/activate accounts */}
                           {!isSelf && isSuperAdmin && (
                             <button className={`btn btn-sm ${u.is_active ? 'btn-danger' : 'btn-success'}`}
-                              onClick={() => handleToggleActive(u, !u.is_active)}
+                              onClick={() => openModal('toggle-active', u)}
                               style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                               {u.is_active ? <><Lock size={12} /> Deactivate</> : <><CheckCircle2 size={12} /> Activate</>}
                             </button>
@@ -315,7 +351,9 @@ export default function UserManagement({ isOnline }) {
               </tbody>
             </table>
             {filtered.length === 0 && (
-              <div style={{ textAlign: 'center', padding: 30, color: '#94a3b8', fontSize: 13 }}>No users match "{search}".</div>
+              <div style={{ textAlign: 'center', padding: 30, color: '#94a3b8', fontSize: 13 }}>
+                {search ? `No users match "${search}".` : 'No users match these filters.'}
+              </div>
             )}
           </div>
         )}
@@ -338,7 +376,7 @@ export default function UserManagement({ isOnline }) {
                     setCreateForm(f => ({
                       ...f,
                       employee_id: e.target.value,
-                      username: emp ? `sa_${emp.name.split(',')[0].toLowerCase().replace(/\s+/g, '')}` : f.username,
+                      username: emp ? suggestUsername(emp.name) : f.username,
                     }));
                   }}>
                   <option value="">-- Standalone account (no employee link) --</option>
@@ -347,25 +385,32 @@ export default function UserManagement({ isOnline }) {
               </div>
               <div className="form-group">
                 <label className="form-label">Username</label>
-                <input className="form-input" placeholder="e.g. sa_juan" value={createForm.username}
-                  onChange={e => setCreateForm(f => ({ ...f, username: e.target.value }))} />
+                <input className="form-input" placeholder="e.g. sa_juan" value={createForm.username} autoComplete="off"
+                  onChange={e => setCreateForm(f => ({ ...f, username: e.target.value.replace(/\s/g, '') }))} />
               </div>
               <div className="form-group">
                 <label className="form-label">Password (min 8 chars)</label>
-                <input type="password" className="form-input" placeholder="••••••••" value={createForm.password}
-                  onChange={e => setCreateForm(f => ({ ...f, password: e.target.value }))} />
+                <div style={{ position: 'relative' }}>
+                  <input type={showCreatePw ? 'text' : 'password'} className="form-input" placeholder="••••••••" value={createForm.password}
+                    autoComplete="new-password" style={{ paddingRight: 40 }}
+                    onChange={e => setCreateForm(f => ({ ...f, password: e.target.value }))} />
+                  <button type="button" onClick={() => setShowCreatePw(v => !v)} aria-label={showCreatePw ? 'Hide password' : 'Show password'}
+                    style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: 2 }}>
+                    {showCreatePw ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
               </div>
               <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                 <label className="form-label">Role</label>
                 <select className="form-select" value={createForm.role}
                   onChange={e => setCreateForm(f => ({ ...f, role: e.target.value }))}>
-                  {(settings?.available_roles || []).map(r => <option key={r.name} value={r.name}>{r.name}{r.is_protected ? ' (Protected)' : ''}</option>)}
+                  {roleOptions.map(r => <option key={r.name} value={r.name}>{r.name}{r.is_protected ? ' (Protected)' : ''}</option>)}
                 </select>
               </div>
             </div>
             <div className="btn-row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
-              <button className="btn btn-secondary" onClick={closeModal}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleCreateUser} disabled={modalLoading}>
+              <button className="btn btn-secondary" onClick={closeModal} disabled={modalLoading}>Cancel</button>
+              <button className="btn btn-primary" onClick={handleCreateUser} disabled={modalLoading || created}>
                 {modalLoading ? 'Creating…' : <><UserPlus size={14} /> Create Account</>}
               </button>
             </div>
@@ -396,10 +441,11 @@ export default function UserManagement({ isOnline }) {
                   value={newPassword}
                   onChange={e => setNewPassword(e.target.value)}
                   placeholder="Enter new password"
+                  autoComplete="new-password"
                   autoFocus
                   style={{ paddingRight: 40 }}
                 />
-                <button type="button" onClick={() => setShowPw(v => !v)}
+                <button type="button" onClick={() => setShowPw(v => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}
                   style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: 2 }}>
                   {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>
@@ -416,12 +462,13 @@ export default function UserManagement({ isOnline }) {
                   value={confirmPassword}
                   onChange={e => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter new password"
+                  autoComplete="new-password"
                   style={{
                     paddingRight: 40,
                     borderColor: confirmPassword && confirmPassword !== newPassword ? '#dc2626' : undefined,
                   }}
                 />
-                <button type="button" onClick={() => setShowPw(v => !v)}
+                <button type="button" onClick={() => setShowPw(v => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}
                   style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: 2 }}>
                   {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
                 </button>
@@ -456,18 +503,43 @@ export default function UserManagement({ isOnline }) {
             <div className="form-group">
               <label className="form-label">New Role</label>
               <select className="form-select" value={newRole} onChange={e => setNewRole(e.target.value)}>
-                {(settings?.available_roles || []).map(r => <option key={r.name} value={r.name}>{r.name}{r.is_protected ? ' (Protected)' : ''}</option>)}
+                {roleOptions.map(r => <option key={r.name} value={r.name}>{r.name}{r.is_protected ? ' (Protected)' : ''}</option>)}
+                {!roleOptions.some(r => r.name === newRole) && <option value={newRole}>{newRole}</option>}
               </select>
             </div>
             <div className="btn-row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
               <button className="btn btn-secondary" onClick={closeModal}>Cancel</button>
-              <button className="btn btn-primary" onClick={handleSetRole} disabled={modalLoading}>
+              <button className="btn btn-primary" onClick={handleSetRole} disabled={modalLoading || newRole === targetUser.role}>
                 {modalLoading ? 'Saving…' : 'Update Role'}
               </button>
             </div>
           </div>
         </div>
       )}
+      {/* ── Activate / Deactivate Confirm ── */}
+      {modal === 'toggle-active' && targetUser && (
+        <div className="modal-overlay">
+          <div className="modal-content card" style={{ margin: 0, maxWidth: 400 }}>
+            <h3 style={{ marginTop: 0, color: targetUser.is_active ? '#dc2626' : '#16a34a', display: 'flex', alignItems: 'center', gap: 8 }}>
+              {targetUser.is_active ? <Lock size={20} /> : <CheckCircle2 size={20} />}
+              {targetUser.is_active ? 'Deactivate account?' : 'Activate account?'}
+            </h3>
+            <p style={{ fontSize: 13, color: '#475569', margin: '12px 0' }}>
+              {targetUser.is_active
+                ? <><strong>{targetUser.employee_name || targetUser.username}</strong> will no longer be able to sign in. {targetUser.employee_id ? 'Their employee record is archived too.' : ''}</>
+                : <><strong>{targetUser.employee_name || targetUser.username}</strong> can sign in again. {targetUser.employee_id ? 'Their employee record becomes active too.' : ''}</>}
+            </p>
+            {modalMsg && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{modalMsg.text}</div>}
+            <div className="btn-row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
+              <button className="btn btn-secondary" onClick={closeModal} disabled={modalLoading}>Cancel</button>
+              <button className={`btn ${targetUser.is_active ? 'btn-danger' : 'btn-success'}`} onClick={handleToggleActive} disabled={modalLoading}>
+                {modalLoading ? 'Saving…' : targetUser.is_active ? 'Deactivate' : 'Activate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {toast && (
         <Toast
           type={toast.type}

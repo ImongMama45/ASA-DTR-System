@@ -442,11 +442,11 @@ DEFAULT_ROLE_CAPABILITIES = {
     },
     'President': {
         'is_protected': False,
-        'capabilities': ['can_manage_employees', 'can_create_dtr', 'can_view_users'],
+        'capabilities': ['can_manage_employees', 'can_create_dtr', 'can_view_users', 'can_manage_funds'],
     },
     'Vice President': {
         'is_protected': False,
-        'capabilities': ['can_manage_employees', 'can_create_dtr'],
+        'capabilities': ['can_manage_employees', 'can_create_dtr', 'can_manage_funds'],
     },
     'Secretary': {
         'is_protected': False,
@@ -454,11 +454,11 @@ DEFAULT_ROLE_CAPABILITIES = {
     },
     'Treasurer': {
         'is_protected': False,
-        'capabilities': [],
+        'capabilities': ['can_manage_funds'],
     },
     'Auditor': {
         'is_protected': False,
-        'capabilities': [],
+        'capabilities': ['can_manage_funds'],
     },
     'PIO': {
         'is_protected': False,

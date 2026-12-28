@@ -17,8 +17,37 @@ async function apiFetch(path, opts = {}) {
     ...opts,
     headers: { ...getAuthHeaders(), ...(opts.headers || {}) },
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // Keep the "HTTP 400" message other callers rely on, but attach the
+    // server's explanation so forms can show it to the user.
+    const err = new Error(`HTTP ${res.status}`);
+    err.status = res.status;
+    try { err.data = await res.json(); } catch { err.data = null; }
+    throw err;
+  }
   return res.status === 204 ? null : res.json();
+}
+
+// Turn a failed request into one readable sentence for a form.
+export function describeApiError(err, fallback = 'Something went wrong. Please try again.') {
+  const d = err?.data;
+  if (!d) return err?.status ? `${fallback} (HTTP ${err.status})` : fallback;
+  if (typeof d === 'string') return d;
+  if (d.error) return d.error;
+  if (d.detail) return d.detail;
+  const entries = Object.entries(d);
+  const parts = entries.map(([field, v]) => {
+    const text = Array.isArray(v) ? v.join(' ') : (typeof v === 'object' ? JSON.stringify(v) : String(v));
+    // One problem reads fine on its own; label fields only when there are several.
+    return field === 'non_field_errors' || entries.length === 1 ? text : `${field.replace(/_/g, ' ')}: ${text}`;
+  });
+  return parts.join(' ') || fallback;
+}
+
+// True when the request never reached the server (offline, DNS, CORS, timeout),
+// as opposed to the server answering with an error.
+export function isNetworkError(err) {
+  return !err?.status;
 }
 
 // ── Read helpers ──────────────────────────────────────────────────────────────
@@ -27,9 +56,20 @@ let employeesInFlight = null;
 export async function fetchEmployees() {
   if (employeesInFlight) return employeesInFlight;
   
-  employeesInFlight = apiFetch('/employees/').then(data => {
-    return Array.isArray(data) ? data : (data.results ?? []);
-  }).finally(() => {
+  // The API pages its results (100 per page); follow `next` so archived
+  // employees past the first page are not silently dropped.
+  employeesInFlight = (async () => {
+    let data = await apiFetch('/employees/');
+    if (Array.isArray(data)) return data;
+    const all = [...(data.results ?? [])];
+    let page = 2;
+    while (data.next && page < 50) {
+      data = await apiFetch(`/employees/?page=${page}`);
+      all.push(...(data.results ?? []));
+      page += 1;
+    }
+    return all;
+  })().finally(() => {
     employeesInFlight = null;
   });
   
@@ -43,6 +83,10 @@ export async function fetchBatches() {
 
 export async function fetchDashboardStats() {
   return apiFetch('/dashboard/');
+}
+
+export async function fetchDashboardAnalytics() {
+  return apiFetch('/dashboard/analytics/');
 }
 
 export async function fetchOnlineUsers() {
@@ -227,8 +271,14 @@ export async function restoreServerEmployee(id) {
   return apiFetch(`/employees/${id}/restore/`, { method: 'PATCH' });
 }
 
+// Archive (soft delete): hides the employee and disables their login.
 export async function deleteServerEmployee(id) {
   return apiFetch(`/employees/${id}/`, { method: 'DELETE' });
+}
+
+// Permanent delete (SuperAdmin only, archived employees only).
+export async function hardDeleteServerEmployee(id) {
+  return apiFetch(`/employees/${id}/hard-delete/`, { method: 'DELETE' });
 }
 
 // ── Batch write helpers ───────────────────────────────────────────────────────
@@ -310,7 +360,7 @@ export function useSync() {
       const queue = await getSyncQueue();
       for (const item of queue) {
         try {
-          await fetch(`${API_BASE}/sync/`, {
+          const res = await fetch(`${API_BASE}/sync/`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -318,6 +368,9 @@ export function useSync() {
             },
             body: JSON.stringify(item),
           });
+          // Server/auth trouble (5xx, 401): keep the item and try again later.
+          // Other answers (done, or rejected for good) leave the queue.
+          if (res.status >= 500 || res.status === 401) continue;
           await clearSyncItem(item.id);
         } catch (e) {
           // Backend unavailable – keep in queue
@@ -325,10 +378,11 @@ export function useSync() {
       }
       // After draining the queue, re-seed local DB from server
       if (navigator.onLine) {
-        try {
-          const [emps, bats] = await Promise.all([fetchEmployees(), fetchBatches()]);
-          await Promise.all([seedEmployees(emps), seedBatches(bats)]);
-        } catch (e) { /* seed failed, not critical */ }
+        // Independent: a role without DTR access gets 403 on batches, which
+        // must not stop the employee list from refreshing.
+        const [emps, bats] = await Promise.allSettled([fetchEmployees(), fetchBatches()]);
+        if (emps.status === 'fulfilled') { try { await seedEmployees(emps.value); } catch { /* not critical */ } }
+        if (bats.status === 'fulfilled') { try { await seedBatches(bats.value); } catch { /* not critical */ } }
       }
     } finally {
       setIsSyncing(false);

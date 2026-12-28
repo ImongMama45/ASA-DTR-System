@@ -5,12 +5,12 @@ import { Shield, Building2, Palette, Clock, Sliders, HardDrive, Plus, Trash2, Lo
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/$/, '');
 
 const ALL_CAPABILITIES = [
-  { key: 'can_manage_employees', label: 'Manage Employees (add, edit, delete)' },
+  { key: 'can_manage_employees', label: 'Manage Employees (add, edit, archive, QR cards)' },
   { key: 'can_create_dtr', label: 'Create & Export DTRs' },
   { key: 'can_scan_attendance', label: 'Scan QR Attendance' },
   { key: 'can_view_users', label: 'View & Manage Users' },
   { key: 'can_manage_storage', label: 'Data & Storage Management' },
-  { key: 'can_manage_funds', label: 'Manage Funds' },
+  { key: 'can_manage_funds', label: 'Manage Funds (edit payments, deposits, withdrawals)' },
   { key: 'can_access_system_settings', label: 'Access System Settings (System Admin)' },
 ];
 

@@ -2,13 +2,16 @@ import { useState, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../contexts/AuthContext';
 import { Edit2, Plus, Upload, Users, FileDown, User, FileJson, AlertTriangle, KeyRound, UserCog, Search, Filter, QrCode, X, Download, ChevronUp, ChevronDown, Activity, MoreVertical, ClipboardList } from 'lucide-react';
-import { getAllEmployees, addEmployee, updateEmployee, deleteEmployee, seedEmployees, initDB } from '../db';
+import { getAllEmployees, addEmployee, updateEmployee, archiveEmployee, restoreEmployee, seedEmployees, initDB } from '../db';
 import {
   fetchEmployees,
   createServerEmployee,
   updateServerEmployee,
   restoreServerEmployee,
   deleteServerEmployee,
+  hardDeleteServerEmployee,
+  describeApiError,
+  isNetworkError,
   fetchQRPayload,
   reissueQRPayload,
   fetchAttendanceLeaderboard
@@ -32,6 +35,35 @@ const ROLE_COLORS = {
   Member: { bg: '#f1f5f9', color: '#475569' },
 };
 const ALL_ROLES = ['Member', 'Secretary', 'Treasurer', 'Auditor', 'PIO', 'Vice President', 'President', 'SuperAdmin'];
+const USERNAME_RE = /^[A-Za-z0-9@.+_-]+$/;
+
+// Employee names are stored as "LASTNAME, FIRSTNAME" (that is how every
+// existing record, the DTR sheets and the Fund Tracker expect them).
+function joinName(first, last) {
+  const clean = v => (v || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+  return `${clean(last)}, ${clean(first)}`;
+}
+function splitName(name) {
+  const n = (name || '').trim();
+  if (n.includes(',')) {
+    const [last, ...rest] = n.split(',');
+    return { firstName: rest.join(',').trim(), lastName: last.trim() };
+  }
+  // Older records saved as "FIRST LAST": treat the final word as the last name.
+  const parts = n.split(/\s+/);
+  const lastName = parts.length > 1 ? parts.pop() : '';
+  return { firstName: parts.join(' '), lastName };
+}
+function suggestUsername(name) {
+  const last = splitName(name).lastName || name || '';
+  return `sa_${last.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+}
+// Today's date in the device's own time zone (toISOString() is UTC, which is
+// "yesterday" in Manila before 8 AM).
+function todayLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 function getAuthHeaders() {
   const token = localStorage.getItem('access_token');
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -73,19 +105,44 @@ export function SearchableDropdown({ employees, onSelect }) {
   );
 }
 
+function splitCSVLine(line) {
+  const out = [];
+  let cur = '', quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { out.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function csvCell(v) {
+  const t = String(v ?? '');
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+
 function parseCSV(text) {
-  const lines = text.trim().split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).filter(l => l.trim());
   if (lines.length < 2) throw new Error('CSV has no data rows.');
-  const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-  const nameIdx = headers.indexOf('name'), dutyIdx = headers.indexOf('duty'), startIdx = headers.indexOf('start');
+  const headers = splitCSVLine(lines[0]).map(h => h.toLowerCase());
+  const nameIdx = headers.indexOf('name'), dutyIdx = headers.indexOf('duty'),
+    officeIdx = headers.indexOf('office'), startIdx = headers.indexOf('start');
   if (nameIdx === -1) throw new Error('CSV is missing a "name" column.');
   return lines.slice(1).map((line, i) => {
-    const cols = line.split(',').map(c => c.trim());
-    const name = cols[nameIdx]?.toUpperCase();
+    const cols = splitCSVLine(line);
+    const name = (cols[nameIdx] || '').replace(/\s+/g, ' ').trim().toUpperCase();
     if (!name) throw new Error(`Row ${i + 2}: name is empty.`);
-    const duty = dutyIdx !== -1 ? cols[dutyIdx]?.toUpperCase() : 'AM';
+    const duty = dutyIdx !== -1 && cols[dutyIdx] ? cols[dutyIdx].toUpperCase() : 'AM';
     if (!['AM', 'PM'].includes(duty)) throw new Error(`Row ${i + 2}: duty must be AM or PM.`);
-    return { name, duty, start: startIdx !== -1 ? (cols[startIdx] || '') : '' };
+    const start = startIdx !== -1 ? (cols[startIdx] || '') : '';
+    if (start && !/^\d{4}-\d{2}-\d{2}$/.test(start)) throw new Error(`Row ${i + 2}: start must look like 2025-06-30.`);
+    return { name, duty, office: officeIdx !== -1 ? (cols[officeIdx] || '') : '', start };
   });
 }
 
@@ -199,6 +256,9 @@ export default function Employees({ isOnline }) {
   const [importStatus, setImportStatus] = useState(null);
   const [importing, setImporting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [listMsg, setListMsg] = useState(null);
+  const msgTimer = useRef(null);
   const [editTarget, setEditTarget] = useState(null);
   const fileInputRef = useRef();
   const [openMenuId, setOpenMenuId] = useState(null);
@@ -208,22 +268,35 @@ export default function Employees({ isOnline }) {
   const [attForm, setAttForm] = useState({
     meetingName: localStorage.getItem('dtr_att_meeting') || '',
     room: localStorage.getItem('dtr_att_room') || '',
-    date: new Date().toISOString().split('T')[0],
+    date: todayLocal(),
     time: '16:00'
   });
 
   function setField(k, v) { setForm(f => ({ ...f, [k]: v })); }
   function setUField(k, v) { setUserForm(f => ({ ...f, [k]: v })); }
 
+  function flash(setter, value, ms = 5000) {
+    setter(value);
+    clearTimeout(msgTimer.current);
+    if (value?.type === 'success') msgTimer.current = setTimeout(() => setter(null), ms);
+  }
+
   async function save() {
-    if (!form.firstName?.trim() || !form.lastName?.trim()) { setMsg({ type: 'danger', text: 'Please enter both First and Last name.' }); return; }
-    if (createUser) {
-      if (!userForm.username.trim()) { setMsg({ type: 'danger', text: 'Username is required.' }); return; }
+    const first = (form.firstName || '').trim();
+    const last = (form.lastName || '').trim();
+    if (!first || !last) { setMsg({ type: 'danger', text: 'Please enter both first and last name.' }); return; }
+    const wantsAccount = createUser && isSuperAdmin;
+    if (wantsAccount) {
+      const u = userForm.username.trim();
+      if (!u) { setMsg({ type: 'danger', text: 'Username is required for the login account.' }); return; }
+      if (!USERNAME_RE.test(u)) { setMsg({ type: 'danger', text: 'Username can only use letters, numbers and @ . + - _ (no spaces).' }); return; }
       if (userForm.password.length < 8) { setMsg({ type: 'danger', text: 'Password must be at least 8 characters.' }); return; }
     }
     setSaving(true);
+    setMsg(null);
+    const replacedEmp = replacedEmployeeId ? employees.find(e => String(e.id) === String(replacedEmployeeId)) : null;
     const data = {
-      name: `${form.firstName?.trim()} ${form.lastName?.trim()}`.trim().toUpperCase(),
+      name: joinName(first, last),
       duty: form.duty,
       office: form.office,
       start: form.start,
@@ -231,109 +304,120 @@ export default function Employees({ isOnline }) {
       replacedLocalId: replacedEmployeeId ? String(replacedEmployeeId) : null
     };
 
+    let keepForm = false;
     try {
+      if (!isOnline) throw Object.assign(new Error('offline'), { offline: true });
       let serverId = form.id;
-      if (isOnline) {
-        if (form.id) {
-          await updateServerEmployee(form.id, data);
-          setMsg({ type: 'success', text: 'Employee updated.' });
-        } else {
-          const res = await createServerEmployee(data);
-          // If it was a swap, res is { new_employee, replaced_employee }
-          const created = res.new_employee || res;
-          serverId = created?.id;
-          setMsg({ type: 'success', text: 'Employee added.' });
-        }
+      let text;
+      if (form.id) {
+        await updateServerEmployee(form.id, data);
+        text = `${data.name} updated.`;
+      } else {
+        const res = await createServerEmployee(data);
+        // A swap returns { new_employee, replaced_employee }
+        serverId = (res?.new_employee || res)?.id;
+        text = replacedEmp ? `${data.name} added; ${replacedEmp.name} was archived.` : `${data.name} added.`;
+      }
 
-        // Also create the linked user account if requested (works for both new and existing)
-        if (createUser && serverId && isSuperAdmin) {
+      let type = 'success';
+      if (wantsAccount && serverId) {
+        try {
           const res = await authFetch(`${API_BASE}/auth/users/create/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ...userForm, employee_id: serverId }),
+            body: JSON.stringify({ ...userForm, username: userForm.username.trim(), employee_id: serverId }),
           });
-          const resData = await res.json();
-          if (!res.ok) {
-            setMsg({ type: 'danger', text: `Employee saved but user creation failed: ${resData.error}` });
-          } else {
-            setMsg({ type: 'success', text: `Employee saved & user account "${userForm.username}" created!` });
-          }
+          const resData = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(resData.error || `HTTP ${res.status}`);
+          text += ` Login account "${userForm.username.trim()}" created.`;
+        } catch (e) {
+          // The employee exists now: keep the form open on them so only the
+          // account needs fixing, instead of creating the employee twice.
+          type = 'danger';
+          text += ` The login account was not created: ${e.message}`;
+          keepForm = true;
+          setForm(f => ({ ...f, id: serverId }));
+          setReplacedEmployeeId('');
         }
-      } else {
+      }
+      flash(setMsg, { type, text });
+    } catch (err) {
+      if (err.offline || isNetworkError(err)) {
         if (form.id) await updateEmployee({ ...data, id: form.id });
         else await addEmployee(data);
-        setMsg({ type: 'success', text: 'Saved locally (will sync when online).' });
+        flash(setMsg, {
+          type: 'success',
+          text: 'Saved on this device. It will upload when you are back online.'
+            + (wantsAccount ? ' The login account was not created; add it from User Management once online.' : ''),
+        });
+      } else {
+        keepForm = true;
+        setMsg({ type: 'danger', text: describeApiError(err, 'Could not save the employee.') });
       }
-    } catch {
-      if (form.id) await updateEmployee({ ...data, id: form.id });
-      else await addEmployee(data);
-      setMsg({ type: 'success', text: 'Saved locally (will sync when online).' });
     }
 
     setSaving(false);
-    clearForm();
+    if (!keepForm) clearForm();
     queryClient.invalidateQueries({ queryKey: ['employees'] });
-    setTimeout(() => setMsg(null), 4000);
+  }
+
+  async function patchLocal(id, changes) {
+    const db = await initDB();
+    const record = await db.get('employees', id);
+    if (record) await db.put('employees', { ...record, ...changes });
   }
 
   async function executeDelete() {
-    if (!deleteTarget) return;
-    const id = deleteTarget.id;
-    const isArchived = deleteTarget.is_active === false;
-
-    if (isArchived && deleteTarget._action === 'activate') {
-      // Re-activate: call the dedicated restore endpoint which also re-enables the linked user account
-      if (isOnline) {
+    if (!deleteTarget || deleting) return;
+    const { id, name, _action } = deleteTarget;
+    setDeleting(true);
+    try {
+      if (_action === 'activate') {
         try {
+          if (!isOnline) throw Object.assign(new Error('offline'), { offline: true });
           await restoreServerEmployee(id);
-          // Optimistically update local IndexedDB so the UI reflects the change immediately
-          const db = await initDB();
-          const record = await db.get('employees', id);
-          if (record) {
-            await db.put('employees', { ...record, is_active: true, end_date: '' });
-          }
-        } catch {
-          setMsg({ type: 'danger', text: 'Failed to activate employee. Please try again.' });
-          setDeleteTarget(null);
-          return;
+          await patchLocal(id, { is_active: true, end_date: '' });
+          flash(setListMsg, { type: 'success', text: `${name} is active again.` });
+        } catch (err) {
+          if (!(err.offline || isNetworkError(err))) throw err;
+          await restoreEmployee(id);
+          flash(setListMsg, { type: 'success', text: `${name} will be re-activated when you are back online.` });
         }
-      } else {
-        // Offline: update local DB and queue a sync action
+      } else if (_action === 'delete') {
+        if (!isOnline) throw new Error('You need to be online to delete an employee permanently.');
+        await hardDeleteServerEmployee(id);
         const db = await initDB();
-        const record = await db.get('employees', id);
-        if (record) {
-          await db.put('employees', { ...record, is_active: true, end_date: '' });
+        await db.delete('employees', id);
+        flash(setListMsg, { type: 'success', text: `${name} was deleted permanently.` });
+      } else {
+        const today = todayLocal();
+        try {
+          if (!isOnline) throw Object.assign(new Error('offline'), { offline: true });
+          await deleteServerEmployee(id);
+          await patchLocal(id, { is_active: false, end_date: today });
+          flash(setListMsg, { type: 'success', text: `${name} was archived.` });
+        } catch (err) {
+          if (!(err.offline || isNetworkError(err))) throw err;
+          await archiveEmployee(id, today);
+          flash(setListMsg, { type: 'success', text: `${name} will be archived when you are back online.` });
         }
       }
-    } else if (isArchived && deleteTarget._action === 'delete') {
-      // Hard delete
-      if (isOnline) {
-        try { await deleteServerEmployee(id); }
-        catch { await deleteEmployee(id); }
-      } else {
-        await deleteEmployee(id);
-      }
-    } else {
-      // Normal archive of an active employee
-      if (isOnline) {
-        try { await deleteServerEmployee(id); }
-        catch { await deleteEmployee(id); }
-      } else {
-        await deleteEmployee(id);
-      }
+    } catch (err) {
+      setListMsg({ type: 'danger', text: err.status ? describeApiError(err, 'That did not work.') : err.message });
+    } finally {
+      setDeleting(false);
+      setDeleteTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
     }
-
-    setDeleteTarget(null);
-    queryClient.invalidateQueries({ queryKey: ['employees'] });
   }
 
   function edit(emp) {
-    const parts = (emp.name || '').trim().split(' ');
-    const lastName = parts.length > 1 ? parts.pop() : '';
-    const firstName = parts.join(' ') || emp.name;
+    const { firstName, lastName } = splitName(emp.name);
     setForm({ id: emp.id, firstName, lastName, duty: emp.duty, office: emp.office || '', start: emp.start || '' });
+    setReplacedEmployeeId('');
     setCreateUser(false);
-    setUserForm({ username: `sa_${emp.name.split(',')[0].toLowerCase().replace(/\s+/g, '')}`, password: '', role: 'Member' });
+    setUserForm({ username: suggestUsername(emp.name), password: '', role: 'Member' });
+    setMsg(null);
     setShowAddForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -345,7 +429,10 @@ export default function Employees({ isOnline }) {
     setCreateUser(false);
   }
 
-  function initials(name) { return name.split(' ').map(w => w[0]).join('').slice(0, 2); }
+  function initials(name) {
+    const { firstName, lastName } = splitName(name);
+    return `${firstName[0] || ''}${lastName[0] || ''}`.toUpperCase() || '?';
+  }
 
   async function handleFileUpload(e) {
     const file = e.target.files?.[0];
@@ -361,13 +448,18 @@ export default function Employees({ isOnline }) {
     let ok = 0, skipped = 0;
     const errors = [];
     const existing = await getAllEmployees();
-    const existingNames = new Set(existing.map(e => e.name));
+    const existingNames = new Set(existing.filter(e => e.is_active !== false).map(e => (e.name || '').toUpperCase()));
 
     for (const row of rows) {
       if (existingNames.has(row.name)) { skipped++; continue; }
       try {
-        if (isOnline) { try { await createServerEmployee(row); } catch { await addEmployee(row); } }
-        else { await addEmployee(row); }
+        if (isOnline) {
+          try { await createServerEmployee(row); }
+          catch (err) {
+            if (!isNetworkError(err)) throw new Error(describeApiError(err, 'rejected by the server'));
+            await addEmployee(row);
+          }
+        } else { await addEmployee(row); }
         existingNames.add(row.name); ok++;
       } catch (err) { errors.push(`${row.name}: ${err.message}`); }
     }
@@ -378,7 +470,7 @@ export default function Employees({ isOnline }) {
   }
 
   function exportCSV() {
-    const rows = employees.map(e => `${e.name},${e.duty},${e.office || ''},${e.start || ''}`);
+    const rows = employees.map(e => [e.name, e.duty, e.office || '', e.start || ''].map(csvCell).join(','));
     downloadFile(['name,duty,office,start', ...rows].join('\n'), 'employees.csv', 'text/csv');
   }
 
@@ -395,7 +487,8 @@ export default function Employees({ isOnline }) {
     localStorage.setItem('dtr_att_meeting', attForm.meetingName);
     localStorage.setItem('dtr_att_room', attForm.room);
 
-    const d = new Date(attForm.date);
+    const [yy, mm, dd] = attForm.date.split('-').map(Number);
+    const d = new Date(yy, mm - 1, dd);
     const formattedDate = `${MONTH_NAMES[d.getMonth()].toUpperCase()} ${d.getDate()}, ${d.getFullYear()}`;
 
     let [hours, mins] = attForm.time.split(':');
@@ -501,12 +594,12 @@ export default function Employees({ isOnline }) {
                 <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                   <div style={{ display: 'flex', gap: 16 }}>
                     <div style={{ flex: 1 }}>
-                      <label className="form-label">First Name (ALL CAPS)</label>
+                      <label className="form-label">First Name</label>
                       <input className="form-input" placeholder="e.g. JUAN"
                         value={form.firstName} onChange={e => setField('firstName', e.target.value.toUpperCase())} />
                     </div>
                     <div style={{ flex: 1 }}>
-                      <label className="form-label">Last Name (ALL CAPS)</label>
+                      <label className="form-label">Last Name</label>
                       <input className="form-input" placeholder="e.g. DELA CRUZ"
                         value={form.lastName} onChange={e => setField('lastName', e.target.value.toUpperCase())} />
                     </div>
@@ -514,15 +607,21 @@ export default function Employees({ isOnline }) {
                 </div>
                 <div className="form-group">
                   <label className="form-label">Duty Type</label>
-                  <select className="form-select" value={form.duty} onChange={e => setField('duty', e.target.value)}>
+                  <select className="form-select" value={form.duty} onChange={e => setField('duty', e.target.value)}
+                    disabled={!!replacedEmployeeId} title={replacedEmployeeId ? 'Taken from the employee being replaced' : undefined}>
                     <option value="AM">AM (Morning Duty)</option>
                     <option value="PM">PM (Afternoon Duty)</option>
                   </select>
                 </div>
                 <div className="form-group">
                   <label className="form-label">Office (Optional)</label>
-                  <select className="form-select" value={form.office} onChange={e => setField('office', e.target.value)}>
-                      {(settings?.offices || []).map(o => <option key={o} value={o}>{o || '-- None --'}</option>)}
+                  <select className="form-select" value={form.office} onChange={e => setField('office', e.target.value)}
+                    disabled={!!replacedEmployeeId} title={replacedEmployeeId ? 'Taken from the employee being replaced' : undefined}>
+                    <option value="">-- None --</option>
+                    {(settings?.offices || []).filter(Boolean).map(o => <option key={o} value={o}>{o}</option>)}
+                    {form.office && !(settings?.offices || []).includes(form.office) && (
+                      <option value={form.office}>{form.office}</option>
+                    )}
                   </select>
                 </div>
                 <div className="form-group">
@@ -547,14 +646,14 @@ export default function Employees({ isOnline }) {
                             ...f,
                             duty: oldEmp.duty,
                             office: oldEmp.office || '',
-                            start: new Date().toISOString().split('T')[0]
+                            start: todayLocal()
                           }));
                         }
                       }
                     }}
                   >
                     <option value="">-- No replacement --</option>
-                    {employees.filter(e => e.is_active !== false).map(e => (
+                    {employees.filter(e => e.is_active !== false).slice().sort((a, b) => a.name.localeCompare(b.name)).map(e => (
                       <option key={e.id} value={e.id}>{e.name} ({e.duty})</option>
                     ))}
                   </select>
@@ -568,9 +667,16 @@ export default function Employees({ isOnline }) {
               {isSuperAdmin && (!form.id || !employees.find(e => e.id === form.id)?.username) && (
                 <div style={{ marginTop: 12, padding: '12px 16px', background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600, fontSize: 13, color: '#334155' }}>
-                    <input type="checkbox" checked={createUser} onChange={e => setCreateUser(e.target.checked)} />
+                    <input type="checkbox" checked={createUser && isOnline} disabled={!isOnline}
+                      onChange={e => {
+                        setCreateUser(e.target.checked);
+                        if (e.target.checked && !userForm.username && form.lastName) {
+                          setUField('username', suggestUsername(joinName(form.firstName, form.lastName)));
+                        }
+                      }} />
                     <KeyRound size={15} /> Also create a login account for this employee
                   </label>
+                  {!isOnline && <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>Login accounts can only be created while online.</div>}
 
                   {createUser && (
                     <div className="form-grid" style={{ marginTop: 12 }}>
@@ -582,12 +688,12 @@ export default function Employees({ isOnline }) {
                       <div className="form-group">
                         <label className="form-label">Password (min 8 chars)</label>
                         <input type="password" className="form-input" placeholder="••••••••" value={userForm.password}
-                          onChange={e => setUField('password', e.target.value)} />
+                          autoComplete="new-password" onChange={e => setUField('password', e.target.value)} />
                       </div>
                       <div className="form-group">
                         <label className="form-label">Role</label>
                         <select className="form-select" value={userForm.role} onChange={e => setUField('role', e.target.value)}>
-                          {ALL_ROLES.map(r => <option key={r} value={r}>{r}</option>)}
+                          {(settings?.available_roles?.length ? settings.available_roles.map(r => r.name) : ALL_ROLES).map(r => <option key={r} value={r}>{r}</option>)}
                         </select>
                       </div>
                     </div>
@@ -597,9 +703,13 @@ export default function Employees({ isOnline }) {
 
               <div className="btn-row" style={{ marginTop: 16 }}>
                 <button className="btn btn-primary" onClick={save} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  {saving ? 'Saving…' : form.id ? <><Edit2 size={16} /> Update Employee</> : <><Plus size={16} /> {createUser ? 'Add Employee + Create Account' : 'Add Employee'}</>}
+                  {saving ? 'Saving…' : form.id ? <><Edit2 size={16} /> {createUser && isOnline ? 'Update + Create Account' : 'Update Employee'}</> : <><Plus size={16} /> {createUser && isOnline ? 'Add Employee + Create Account' : 'Add Employee'}</>}
                 </button>
-                {form.id && <button className="btn btn-secondary" onClick={clearForm}>Cancel</button>}
+                {(form.id || form.firstName || form.lastName || replacedEmployeeId) && (
+                  <button className="btn btn-secondary" onClick={() => { clearForm(); setMsg(null); }} disabled={saving}>
+                    {form.id ? 'Cancel Edit' : 'Clear'}
+                  </button>
+                )}
               </div>
 
               {/* File Upload testing block for Employees */}
@@ -751,6 +861,12 @@ export default function Employees({ isOnline }) {
               </div>
             </div>
 
+            {listMsg && (
+              <div className={`alert alert-${listMsg.type}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <span>{listMsg.text}</span>
+                <button onClick={() => setListMsg(null)} aria-label="Dismiss" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }}><X size={14} /></button>
+              </div>
+            )}
             {filteredEmployees.length === 0 ? (
               <div className="empty-state">
                 <div className="empty-icon"><User size={32} color="#94a3b8" /></div>
@@ -795,20 +911,20 @@ export default function Employees({ isOnline }) {
                           <MoreVertical size={16} />
                         </button>
                         <div className={`emp-actions ${openMenuId === emp.id ? 'mobile-open' : ''}`}>
-                          {isSuperAdmin && emp.is_active !== false && (
+                          {canManageEmployees && emp.is_active !== false && (
                             <button className="btn btn-sm btn-outline" style={{ display: 'flex', alignItems: 'center', gap: 4 }} onClick={() => { openQrModal(emp); setOpenMenuId(null); }}>
                               <QrCode size={14} /> {emp.has_qr_code ? 'View QR' : 'Generate QR'}
                             </button>
                           )}
                           {canManageEmployees && <button className="btn btn-sm btn-outline" onClick={() => { setEditTarget(emp); setOpenMenuId(null); }}>Edit</button>}
-                          {isSuperAdmin && emp.is_active !== false && (
+                          {canManageEmployees && emp.is_active !== false && (
                             <button className="btn btn-sm btn-danger" onClick={() => { setDeleteTarget({ ...emp, _action: 'archive' }); setOpenMenuId(null); }}>Archive</button>
                           )}
+                          {canManageEmployees && emp.is_active === false && (
+                            <button className="btn btn-sm btn-success" style={{ background: '#22c55e', color: '#fff', border: 'none' }} onClick={() => { setDeleteTarget({ ...emp, _action: 'activate' }); setOpenMenuId(null); }}>Activate</button>
+                          )}
                           {isSuperAdmin && emp.is_active === false && (
-                            <>
-                              <button className="btn btn-sm btn-success" style={{ background: '#22c55e', color: '#fff', border: 'none' }} onClick={() => { setDeleteTarget({ ...emp, _action: 'activate' }); setOpenMenuId(null); }}>Activate</button>
-                              <button className="btn btn-sm btn-danger" onClick={() => { setDeleteTarget({ ...emp, _action: 'delete' }); setOpenMenuId(null); }}>Delete Permanently</button>
-                            </>
+                            <button className="btn btn-sm btn-danger" onClick={() => { setDeleteTarget({ ...emp, _action: 'delete' }); setOpenMenuId(null); }}>Delete Permanently</button>
                           )}
                         </div>
                       </div>
@@ -835,7 +951,7 @@ export default function Employees({ isOnline }) {
             {deleteTarget?._action === 'delete' && (
               <>
                 <p style={{ margin: '16px 0' }}>Permanently delete <strong>{deleteTarget.name}</strong>? This cannot be undone.</p>
-                <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>Their fund history and login account (if any) will also be removed.</p>
+                <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>Their login account, attached files and late counts are removed. Fund payments and attendance logs are kept, but no longer linked to a name.</p>
               </>
             )}
             {(!deleteTarget?._action || deleteTarget?._action === 'archive') && (
@@ -845,13 +961,14 @@ export default function Employees({ isOnline }) {
               </>
             )}
             <div className="btn-row" style={{ marginTop: 24, justifyContent: 'flex-end' }}>
-              <button className="btn btn-secondary" onClick={() => setDeleteTarget(null)}>Cancel</button>
+              <button className="btn btn-secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>Cancel</button>
               <button
                 className={`btn ${deleteTarget?._action === 'activate' ? 'btn-success' : 'btn-danger'}`}
                 style={deleteTarget?._action === 'activate' ? { background: '#22c55e', color: '#fff', border: 'none' } : {}}
                 onClick={executeDelete}
+                disabled={deleting}
               >
-                {deleteTarget?._action === 'activate' ? 'Yes, Activate' : deleteTarget?._action === 'delete' ? 'Yes, Delete Permanently' : 'Yes, Archive'}
+                {deleting ? 'Working…' : deleteTarget?._action === 'activate' ? 'Yes, Activate' : deleteTarget?._action === 'delete' ? 'Yes, Delete Permanently' : 'Yes, Archive'}
               </button>
             </div>
           </div>
